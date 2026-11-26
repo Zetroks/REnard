@@ -162,6 +162,8 @@ Sensation notes and composition rules: [`docs/waves.md`](docs/waves.md).
 
 ## Documentation
 
+The index is [`docs/README.md`](docs/README.md); the table below lists each document directly.
+
 | File | About |
 |---|---|
 | [`docs/coyote_v3.md`](docs/coyote_v3.md) | Coyote 3.0 protocol: `B0`, `BF`, `B1`, frequency mapping |

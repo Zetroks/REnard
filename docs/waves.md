@@ -1,170 +1,208 @@
-# Волны и ощущения: что за что отвечает
+# Waves and sensation
 
-Заметки для будущего генератора волн. Источники — официальная документация DG-LAB,
-вики проекта Restim и материалы по TENS/электротактильной стимуляции (ссылки в конце).
-Всё, что про ощущения, — усреднённые наблюдения, у каждого своя чувствительность.
+These are working notes for a future wave generator. Sources are the official
+DG-LAB documentation, the Restim project wiki and TENS/electrotactile stimulation
+material (links at the end). Everything about sensation is an averaged observation;
+sensitivity differs from person to person.
 
-## Три независимых параметра
+## Overview
 
-| Параметр | Где живёт | Диапазон | За что отвечает |
+Three parameters are independent: channel intensity (how loud the sensation is),
+pulse frequency (the rhythm) and pulse intensity (the width and sharpness of a single
+pulse). The protocol expresses frequency as a compressed period, the output is locked to
+100 ms windows of four 25 ms slots, and one invalid value silences a whole channel.
+
+## Quick reference
+
+| Quantity | Range | Read it as |
+|---|---|---|
+| Channel intensity | 0…200 | volume; zero means silence |
+| Pulse frequency | 10…240 | compressed period code; 10 = 100 Hz, 240 = 1 Hz |
+| Pulse intensity | 0…100 | width / sharpness |
+| Output window | 100 ms = 4 × 25 ms | one `B0` frame |
+| Invalid value in a channel set | — | all four pairs of that channel are dropped |
+
+## 1. Three independent parameters
+
+| Parameter | Where it lives | Range | What it is responsible for |
 |---|---|---|---|
-| **Интенсивность канала** | `B0`, байты 3–4 | 0…200 | амплитуда (напряжение). Ноль — канал молчит |
-| **Частота импульсов** | `B0`, 4 байта на канал | 10…240 (сжатый период) | ритм: от «щёлк… щёлк» до «ж-ж-ж» |
-| **Интенсивность импульса** | `B0`, 4 байта на канал | 0…100 | ширина одиночного импульса: «мягко/мурашки» ↔ «остро/жжёт» |
+| **Channel intensity** | `B0`, bytes 3–4 | 0…200 | amplitude (voltage). Zero — the channel is silent |
+| **Pulse frequency** | `B0`, 4 bytes per channel | 10…240 (compressed period) | rhythm: from "click… click" to "bzzz" |
+| **Pulse intensity** | `B0`, 4 bytes per channel | 0…100 | width of a single pulse: "soft/tingly" ↔ "sharp/burning" |
 
-Важно: частота и «сила импульса» — это форма, а громкость ощущения задаёт **интенсивность
-канала**. Одна и та же волна на уровне 10 и на уровне 60 ощущается совершенно по-разному.
+Important: frequency and "pulse strength" are shape, while the volume of the sensation is
+set by the **channel intensity**. The same wave feels completely different at level 10 and
+at level 60.
 
-## Частота → ощущение
+## 2. Frequency → sensation
 
-В протоколе частота записывается как **период в миллисекундах** (сжатый в 10…240),
-поэтому «10» — это 100 Гц (самое быстрое), а «240» — примерно 1 Гц (самое медленное).
+In the protocol the frequency is written as a **period in milliseconds** (compressed into
+10…240), so "10" is 100 Hz (the fastest) and "240" is 1 Hz (the slowest).
 
-| Значение в волне | Период | Частота | Как ощущается |
+| Value in the wave | Pulse period | Pulse rate | How it feels |
 |---|---|---|---|
-| 10 | 10 мс | 100 Гц | тонкая вибрация, «жужжание» |
-| 20 | 20 мс | 50 Гц | ровная, гладкая вибрация |
-| 50 | 50 мс | 20 Гц | «дрожь», ещё различимые толчки |
-| 100 | 100 мс | 10 Гц | частые постукивания, «па-па-па» |
-| 200 | 200 мс | 5 Гц | медленный ритм, каждый толчок отдельно |
-| 240 | 240 мс | ~4 Гц | редкие, очень «дискретные» щелчки |
+| 10 | 10 ms | 100 Hz | fine vibration, a "buzz" |
+| 20 | 20 ms | 50 Hz | even, smooth vibration |
+| 50 | 50 ms | 20 Hz | a "tremor", pushes still distinguishable |
+| 100 | 100 ms | 10 Hz | frequent tapping, "pa-pa-pa" |
+| 200 | 600 ms | ~1.7 Hz | slow rhythm, every push separate |
+| 240 | 1000 ms | 1 Hz | rare, very "discrete" clicks |
 
-Из наблюдений (Restim, DGLAB-документация):
+Above 100 the transmitted value is a compressed code, not milliseconds: `100…200` covers
+100…600 ms and `200…240` covers 600…1000 ms (the formula is in
+[Coyote 3.0 protocol](coyote_v3.md)). To target 200 ms (5 Hz), send 120.
 
-- **до ~30–35 Гц** каждый «пакет» воспринимается отдельным событием — это вибрация/постукивание;
-- **35–55 Гц** — «flutter»: промежуточное состояние, ощущается слегка рваным;
-- **около 55–65 Гц** пакеты сливаются — ощущение становится гладким;
-- **100–200 Гц** — окончания нервов выходят на предельную частоту: ощущение мельче, но может
-  становиться резче и неприятнее при том же уровне;
-- **10 Гц** часто описывают как «грубое», **50 Гц** — как «гладкое», **100 Гц** — чуть глаже,
-  но резче;
-- многим нравится «слегка шершавый» диапазон **30–40 Гц**.
+From observations (Restim, DG-LAB documentation):
 
-## Интенсивность импульса (0…100) → характер
+- **up to ~30–35 Hz** each "packet" is perceived as a separate event — vibration or tapping;
+- **35–55 Hz** — "flutter": an intermediate state, felt as slightly ragged;
+- **around 55–65 Hz** the packets merge and the sensation becomes smooth;
+- **100–200 Hz** — nerve endings reach their frequency ceiling: the sensation becomes finer
+  but can turn sharper and more unpleasant at the same level;
+- **10 Hz** is often described as "coarse", **50 Hz** as "smooth", **100 Hz** as slightly
+  smoother but sharper;
+- many people like the "slightly rough" **30–40 Hz** range.
 
-Это ширина импульса: чем шире, тем больше энергии в одном разряде.
+## 3. Pulse intensity (0…100) → character
 
-| Значение | Ощущение |
+This is the pulse width: the wider it is, the more energy in a single discharge.
+
+| Value | Sensation |
 |---|---|
-| 0–20 | едва заметное покалывание, «мурашки» |
-| 20–40 | отчётливое покалывание, мягкое |
-| 40–70 | заметное жжение/пощипывание, «зудит» |
-| 70–100 | резко, «иголки», на высоких частотах — жжение |
+| 0–20 | barely noticeable tingling, "pins and needles" |
+| 20–40 | clear tingling, soft |
+| 40–70 | noticeable burning/stinging, "itchy" |
+| 70–100 | sharp, "needles"; at high frequencies — burning |
 
-В V2 это был параметр `Z` (0…31), и правило было: `Z > 20` — сильное жжение, `Z` мало —
-покалывание. В V3: `интенсивность ≈ Z × 5`, то есть 100 ≈ бывшее Z=20.
+In V2 this was parameter `Z` (0…31), and the rule was: `Z > 20` — strong burning, small `Z`
+— tingling. In V3: `pulse intensity ≈ Z × 5`, so 100 ≈ the former Z=20.
 
-Практический вывод: **резкость** регулируется импульсом, **громкость** — уровнем канала.
-Если хочется «сильнее, но не злее» — поднимать канал и опускать импульс.
+Practical conclusion: **sharpness** is controlled by the pulse intensity, **volume** by the
+channel level. If you want "stronger but not meaner", raise the channel and lower the pulse.
 
-## Тайминг, который ограничивает всё
+## 4. Timing that constrains everything
 
-- Устройство играет окно **100 мс**, разбитое на **4 слота по 25 мс**. Один `B0` = одно окно.
-- Частота может задавать период **длиннее** окна (например 200 мс = 5 Гц). Тогда прибор
-  растягивает её на несколько окон; чтобы не было фазовых скачков, **повторяйте одно и то
-  же значение**, пока длится «медленный» участок.
-- Человек плохо замечает быстрые смены частоты: менять её чаще, чем раз в 100 мс, обычно
-  бессмысленно, а иногда и «кашеобразно». Для мгновенного ритма надёжнее менять
-  **интенсивность импульса**, а не частоту.
-- Если в наборе канала есть невалидное значение (например интенсивность 101) — все четыре
-  пары канала отбрасываются, канал молчит.
+- The device plays a **100 ms** window split into **4 slots of 25 ms**. One `B0` = one window.
+- A frequency can set a period **longer** than the window (for example 200 ms = 5 Hz). The
+  device then stretches it across several windows; to avoid phase jumps, **repeat the same
+  value** while the "slow" section lasts.
+- People barely notice fast frequency changes: changing it more often than once per 100 ms
+  is usually pointless and sometimes mushy. For an instant rhythm it is more reliable to
+  change the **pulse intensity** than the frequency.
+- If a channel set contains an invalid value (for example intensity 101), all four pairs of
+  that channel are dropped and the channel is silent.
 
-## Сценарии: что из чего собирать
+## 5. Scenarios
 
-**Дыхание (Breathing).** Медленная огибающая по интенсивности импульса на постоянной
-частоте 10 (100 Гц): 0 → 20 → 40 → 60 → 80 → 100 → держим → 0. Даёт «накатывающую волну».
-Наш `waves/breathing.json`: 12 кадров = 1.2 с.
+**Breathing.** A slow envelope on pulse intensity at a constant frequency of 10 (100 Hz):
+0 → 20 → 40 → 60 → 80 → 100 → hold → 0. Gives a "rolling wave". Our
+`waves/breathing.json`: 12 frames = 1.2 s.
 
-**Прилив (Tide).** Медленно меняется и частота, и интенсивность: от 10 (100 Гц) к 42
-(~5 Гц) и обратно, с провалом интенсивности в нулях между «волнами». Даёт «накат-откат»
-и разную текстуру на подъёме и спуске. Наш `waves/tide.json`: 22 кадра = 2.2 с.
+**Tide.** Both frequency and intensity change slowly: from 10 (100 Hz) to 42 (~24 Hz) and
+back, with the intensity dipping to zero between "waves". Gives a "surge and recede" with a
+different texture on the way up and down. Our `waves/tide.json`: 22 frames = 2.2 s.
 
-**Метроном / шаги.** Частота 200–240 (5–4 Гц), импульс 50–70, короткие всплески — редкие
-чёткие толчки.
+**Metronome / steps.** Frequency 200–240 (period 600…1000 ms, ~1.7…1 Hz), pulse 50–70,
+short bursts — rare, distinct pushes.
 
-**«Дождь».** Случайные короткие всплески: частота 10–30, импульс 60–90 в одном кадре из
-нескольких, остальное — нули. Ощущение серии уколов.
+**"Rain".** Random short bursts: frequency 10–30, pulse 60–90 in one frame out of several,
+zeros in the rest. Feels like a series of pinpricks.
 
-**Тёплый фон.** Частота 20–30 (50–33 Гц), импульс 20–35, ровно. Мягкое «гудение», на
-котором хорошо заметны редкие всплески сверху.
+**Warm background.** Frequency 20–30 (50–33 Hz), pulse 20–35, steady. A soft "hum" on which
+rare accents on top are clearly noticeable.
 
-**Резкий акцент.** Один кадр: частота 10, импульс 100. Используется как «удар» в ритме или
-как временная волна поверх фона.
+**Sharp accent.** One frame: frequency 10, pulse 100. Used as a "hit" in a rhythm or as a
+temporary wave over a background.
 
-## Заготовки параметров для генератора
+## 6. Parameter presets for the generator
 
-| Пресет | Частота | Импульс | Огибающая |
+| Preset | Frequency | Pulse | Envelope |
 |---|---|---|---|
-| calm | 20–30 | 20–40 | ровно |
-| breath | 10 | 0→100→0 | синус, 2–4 с на цикл |
-| tide | 10→42→10 | 0→100→0 | синус с провалом в 0 |
-| steps | 200–240 | 50–70 | короткие импульсы раз в 0.5–1 с |
-| rain | 10–30 | 60–90 | рандомные всплески |
-| accent | 10 | 100 | один кадр |
+| calm | 20–30 | 20–40 | steady |
+| breath | 10 | 0→100→0 | sine, 2–4 s per cycle |
+| tide | 10→42→10 | 0→100→0 | sine with a dip to 0 |
+| steps | 200–240 | 50–70 | short bursts every 0.5–1 s |
+| rain | 10–30 | 60–90 | random bursts |
+| accent | 10 | 100 | one frame |
 
-## Правила для генератора
+## 7. Generator rules
 
-1. Всё считается в кадрах по **100 мс**, внутри кадра 4 пары по 25 мс.
-2. Частоту держать в «человеческих» зонах: 10 (100 Гц) … 240 (~4 Гц); значения выше 240
-   протокол всё равно не пропустит.
-3. Плавные изменения — не чаще одного шага на кадр; резкие — одиночными кадрами.
-4. Интенсивность импульса держать ниже 100 только если нужна мягкость; 100 — это уже
-   «жжёт» на высоких частотах.
-5. Медленные частоты (период > 100 мс) повторять минимум 2–3 кадра подряд.
-6. Любая волна должна иметь «нулевую» точку входа и выхода (начинать и заканчивать
-   нулевой интенсивностью импульса), иначе на стыке будет щелчок.
+1. Everything is counted in **100 ms** frames, with 4 pairs of 25 ms inside a frame.
+2. Keep the frequency in the "human" zones: 10 (100 Hz) … 240 (1 Hz); the protocol will
+   not pass values above 240 anyway.
+3. Smooth changes — at most one step per frame; sharp changes — as single frames.
+4. Keep the pulse intensity below 100 only when softness is needed; 100 already "burns" at
+   high frequencies.
+5. Repeat slow frequencies (period > 100 ms) for at least 2–3 frames in a row.
+6. Every wave must have a zero entry and exit point (start and end with zero pulse
+   intensity), otherwise there is a click at the seam.
 
-## Верхний предел частоты: можно ли 200 Гц
+## 8. Frequency ceiling: is 200 Hz possible?
 
-Короткий ответ: **в спецификации — нет, на практике — надо проверять на своём устройстве.**
+Short answer: **not in the specification; in practice you have to test on your own
+device.**
 
-Что говорят документы:
+What the documents say:
 
-- Протокол V3: значение частоты в `B0` — это **сжатый период** `10…240`, то есть
-  10 мс…1000 мс = **100…1 Гц**. Значения вне диапазона (в том числе меньше 10)
-  по спецификации приводят к тому, что «все четыре пары канала отбрасываются».
-- Ручной редактор официального приложения: ползунок частоты `10…1000 мс` — те же 1…100 Гц.
-- Протокол **V2** был щедрее: `X` (1…31) — столько миллисекунд подряд по одному импульсу,
-  `Y` — пауза. Период `X + Y` мог быть 1 мс (при `X=1, Y=0`), то есть теоретически до
-  **1000 Гц**; на практике приложения гоняли пачки 100 Гц и выше.
+- V3 protocol: the frequency value in `B0` is a **compressed period** of `10…240`, that is
+  10 ms…1000 ms = **100…1 Hz**. Values outside the range (including below 10) cause "all
+  four pairs of the channel to be dropped", according to the specification.
+- The official app's manual editor: the frequency slider is `10…1000 ms` — the same
+  1…100 Hz.
+- The **V2** protocol was more generous: `X` (1…31) — that many milliseconds of one pulse,
+  `Y` — the pause. The period `X + Y` could be 1 ms (with `X=1, Y=0`), that is theoretically
+  up to **1000 Hz**; in practice apps ran bursts at 100 Hz and above.
 
-Откуда берётся «200 Гц через стороннее приложение»: это `5` в байте частоты (5 мс = 200 Гц).
-Документация такой байт не описывает, но устройство получает сырое значение, и вопрос
-только в том, что прошивка с ним делает — принимает, зажимает до 10 или отбрасывает канал.
+Where "200 Hz through a third-party app" comes from: it is `5` in the frequency byte
+(5 ms = 200 Hz). The documentation does not describe such a byte, but the device receives
+the raw value, and the only question is what the firmware does with it — accepts it, clamps
+it to 10, or drops the channel.
 
-Как проверить именно на своём Coyote:
+How to test on your own Coyote:
 
-1. В приложении откройте **Pulse test**, впишите в поля частоты `5` (или любое 1…255) —
-   значения вне документированного диапазона подсвечиваются красным, но уходят в устройство
-   как есть. Нажмите `Send` и поднимите уровень.
-2. Либо скриптом:
+1. In the app, open **Pulse test**, enter `5` (or any value 1…255) in the frequency fields —
+   values outside the documented range are highlighted in red, but they go to the device as
+   they are. Press `Send` and raise the level.
+2. Or with a script:
 
 ```bash
-python tools/freq_probe.py 10 5 10   # контроль: 10 = 100 Гц, должно ощущаться
-python tools/freq_probe.py 5 5 10    # 5 = 200 Гц, вне спецификации
+python tools/freq_probe.py 10 5 10   # control: 10 = 100 Hz, should be felt
+python tools/freq_probe.py 5 5 10    # 5 = 200 Hz, outside the specification
 ```
 
-Скрипт подключается, ставит уровень канала A, гоняет постоянную волну и печатает число
-кадров; по ощущениям видно, играет канал или молчит. Начинайте с уровня 5.
+The script connects, sets the channel A level, runs a constant wave and prints the frame
+count; by feel you can tell whether the channel plays or is silent. Start at level 5.
 
-Если частота работает, её можно использовать в волнах: в JSON добавьте
-`"extended": true` (иначе значения зажимаются до 10), либо в коде —
+> [!WARNING]
+> This is real output on electrodes. Start at a low level, raise it gradually and keep the
+> soft limit low.
+
+If the frequency works, it can be used in waves: in JSON add `"extended": true` (otherwise
+values are clamped to 10), or in code
 `Waveform.constant([5, 5, 5, 5], [60, 60, 60, 60], extended=True)`.
 
-Оговорки:
+Caveats:
 
-- даже если прошивка принимает 5 мс, физика импульса (ширина, энергия) может ограничивать
-  реальный выход — «200 Гц» не обязательно будут ощущаться как чистые 200 Гц;
-- нервные окончания упираются в предел примерно на 100–200 Гц: выше этого ощущение
-  перестаёт быть «чаще» и становится «резче» ([Restim](https://github.com/diglet48/restim/wiki/pulse-rate));
-- на высоких частотах опаснее ожог: та же энергия подаётся чаще, поэтому поднимайте
-  уровень постепенно и держите soft limit низким.
+- even if the firmware accepts 5 ms, the physics of the pulse (width, energy) may limit the
+  real output — "200 Hz" will not necessarily feel like clean 200 Hz;
+- nerve endings hit a limit at about 100–200 Hz: above that the sensation stops being
+  "faster" and becomes "sharper"
+  ([Restim](https://github.com/diglet48/restim/wiki/pulse-rate));
+- at high frequencies burns are more dangerous: the same energy is delivered more often, so
+  raise the level gradually and keep the soft limit low.
 
-## Источники
+## 9. Sources
 
-- [DG-LAB: Understanding Coyote Pulses](https://github.com/dungeonlab-open/dglab-bluetooth-protocol/blob/main/coyote/README.md) — период, сжатие частоты, окна.
-- [LemoBits/DGLAB-docs: waveform.md](https://github.com/LemoBits/DGLAB-docs/blob/main/docs/waveform.md) — таблица «частота → ощущение», сжатие 10…240.
-- [LemoBits/DGLAB-docs: coyote-v2.md](https://github.com/LemoBits/DGLAB-docs/blob/main/docs/coyote-v2.md) — ширина импульса (Z) и резкость.
-- [diglet48/restim: pulse rate](https://github.com/diglet48/restim/wiki/pulse-rate) — пороги 35/55/65 Гц, «flutter», наблюдения по 10/50/100 Гц.
-- [TENS: влияние частоты и длительности импульса](https://www.ostomedica.com/es/how-tens-frequency-and-pulse-width-influence-stimulation.html) — общая логика «частота = ритм, ширина = сила».
-- [Coyote Game Hub: pulse data](https://deepwiki.com/hyperzlib/DG-Lab-Coyote-Game-Hub/6-pulse-data-and-waveforms) — как приложения пакуют 4 слота по 25 мс.
+- [DG-LAB: Understanding Coyote Pulses](https://github.com/dungeonlab-open/dglab-bluetooth-protocol/blob/main/coyote/README.md) — period, frequency compression, windows.
+- [LemoBits/DGLAB-docs: waveform.md](https://github.com/LemoBits/DGLAB-docs/blob/main/docs/waveform.md) — the "frequency → sensation" table, 10…240 compression.
+- [LemoBits/DGLAB-docs: coyote-v2.md](https://github.com/LemoBits/DGLAB-docs/blob/main/docs/coyote-v2.md) — pulse width (Z) and sharpness.
+- [diglet48/restim: pulse rate](https://github.com/diglet48/restim/wiki/pulse-rate) — 35/55/65 Hz thresholds, "flutter", observations on 10/50/100 Hz.
+- [TENS: how frequency and pulse duration influence stimulation](https://www.ostomedica.com/es/how-tens-frequency-and-pulse-width-influence-stimulation.html) — the general logic "frequency = rhythm, width = strength".
+- [Coyote Game Hub: pulse data](https://deepwiki.com/hyperzlib/DG-Lab-Coyote-Game-Hub/6-pulse-data-and-waveforms) — how apps pack four 25 ms slots.
+
+## See also
+
+- [Coyote 3.0 protocol](coyote_v3.md) — where frequency and intensity sit in `B0`.
+- [numpy frames](frames.md) — generating these values from signals.
+- [Module API](module_api.md) — playing waves and pushing live frames.
+- [Scripting layer](scripting.md) — the ambient/temp layer model.

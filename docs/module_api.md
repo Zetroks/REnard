@@ -1,93 +1,122 @@
-# API модуля — что доступно из скрипта сессии
+# Module API
 
-Справочник в формате «сигнатура + что делает». Всё, что модуль получает, приходит через
-объект `app`; прямого доступа к BLE нет.
+This is the reference for everything a session module can call, written as
+"signature plus what it does". A module never touches BLE directly: it receives
+the `app` object and reaches devices, waves, timers and its window through it.
 
-## Класс Module (базовый)
+## Overview
+
+One module runs per session. REnard imports the file, finds a `Module` subclass,
+creates one instance and then calls, in the Tk thread: `init` once, `tick` about
+20 times per second, the `on_*` handlers as events arrive, and `shutdown` when the
+session stops. Because all callbacks run in the Tk thread, a module may create its
+window directly from `init`.
+
+## Quick reference
+
+| `app` member | Purpose |
+|---|---|
+| `pawprint(key)` / `pawprints()` / `coyote` | reach connected devices |
+| `log(message)` | write a line to the engine log |
+| `play_ambient(...)` / `play_temp(...)` | start the looping or the one-shot wave layer |
+| `is_ambient_playing(...)` / `is_temp_playing(...)` | query the wave layers |
+| `stop_pulses()` | remove both layers on both channels |
+| `append_waveform(...)` / `append_waveforms(...)` | push live 100 ms frames |
+| `pending_frames(...)` / `clear_waveform(...)` | pace and reset the live queue |
+| `frequency_color(freq)` | colour for a frequency value, for custom drawing |
+| `reset_trigger(key)` | send `0x5F` to a PawPrint |
+| `window(...)` | create the module window |
+| `after(...)` / `every(...)` / `cancel(...)` | timers |
+
+## 1. Module class
 
 ```python
 class Module:
-    def init(app)                      # один раз при загрузке сессии
-    def tick(app, dt_ms)               # ~20 раз в секунду; должен быть быстрым
-    def on_button(app, key, pressed)   # нажатие/отпускание кнопки (только переходы)
-    def on_frame(app, key, frame)      # каждый D0-кадр (~100 мс): цвет, углы, батарея
-    def on_event(app, key, event)      # события 0x5A/0x5B/0x5C (trigger/untrack/param)
-    def on_wheel(app, a, b)            # физическое колесо Coyote (B1 с seq = 0)
-    def on_intensity(app, a, b)        # любое изменение фактической интенсивности
-    def shutdown(app)                  # остановка сессии: погасить свет, снять волны
+    def init(app)                      # once, when the session loads
+    def tick(app, dt_ms)               # ~20 times per second; must be fast
+    def on_button(app, key, pressed)   # button press/release (transitions only)
+    def on_frame(app, key, frame)      # every D0 frame (~100 ms): colour, angles, battery
+    def on_event(app, key, event)      # 0x5A/0x5B/0x5C events (trigger/untrack/param)
+    def on_wheel(app, a, b)            # physical Coyote wheel (B1 with seq = 0)
+    def on_intensity(app, a, b)        # any change of the actual intensity
+    def shutdown(app)                  # session stop: turn lights off, drop waves
 ```
 
-`key` — строка вида `"pawprint-1"`. `pressed` — `True` при нажатии, `False` при отпускании.
+`key` is a string such as `"pawprint-1"`. `pressed` is `True` on press and `False` on
+release.
 
-## app (ModuleApp)
+## 2. The session object
+
+### 2.1 Devices and logging
 
 ```python
-def pawprint(key) -> PawPrintDevice | None   # устройство по ключу
-def pawprints() -> list[str]                 # ключи всех подключённых PawPrint
-@property coyote -> CoyoteDevice | None      # стимулятор, если подключён
-def log(message)                             # строка в лог движка (с префиксом [module])
-
-def play_ambient(source=None, channel="A", loop=True)
-# постоянная волна канала: путь к .json или Waveform; source=None — снять волну с канала
-def play_temp(source=None, channel="A", intensity_delta=0)
-# временная волна: играет ОДИН раз, потом возвращается ambient; source=None — снять
-# intensity_delta — на сколько изменить интенсивность канала на время волны
-#                  (после окончания вернётся к базовому значению)
-def is_ambient_playing(channel="A") -> bool  # играет ли постоянная волна канала
-def is_temp_playing(channel="A") -> bool     # играет ли сейчас временная волна
-def stop_pulses()                            # снять обе волны на обоих каналах
-
-def append_waveform(freqs, ints, channel="A")     # живой кадр (100 мс) в очередь
-def append_waveforms(frames, channel="A")         # пачка кадров [(freqs, ints), ...]
-def pending_frames(channel="A") -> int            # сколько кадров ещё не проиграно
-def clear_waveform(channel="A")                   # очистить очередь кадров
-
-def reset_trigger(pawprint_key)                   # 0x5F: обнулить параметр триггера PawPrint
-
-def window(title="Модуль", size=(360, 360))  # отдельное окно модуля (Toplevel), см. ниже
-
-def after(delay_ms, callback) -> int         # однократный таймер
-def every(interval_ms, callback) -> int      # повторяющийся таймер
-def cancel(timer_id)                         # снять таймер
+def pawprint(key) -> PawPrintDevice | None   # device by key
+def pawprints() -> list[str]                 # keys of all connected PawPrints
+@property coyote -> CoyoteDevice | None      # the stimulator, if connected
+def log(message)                             # a line in the engine log, prefixed [module]
+def frequency_color(freq) -> str             # hex colour for a frequency: 10 — red, 240 — green
 ```
 
-Каналы независимы: на A и B можно держать разные волны одновременно.
+### 2.2 Waveform layers
 
-Таймеры живут на цикле движка, а колбэк вызывается в Tk-потоке (как `tick`). При
-остановке сессии все таймеры модуля снимаются автоматически — висящих вызовов не остаётся.
+```python
+def play_ambient(source=None, channel="A", loop=True)
+# the channel's constant wave: a .json path or a Waveform; source=None removes the wave
+def play_temp(source=None, channel="A", intensity_delta=0)
+# temporary wave: plays ONCE, then returns to ambient; source=None removes it
+# intensity_delta — how much to change the channel intensity for the duration
+#                    (the base value is restored afterwards)
+def is_ambient_playing(channel="A") -> bool  # is the channel's constant wave running
+def is_temp_playing(channel="A") -> bool     # is the one-shot wave running now
+def stop_pulses()                            # remove both waves on both channels
+```
 
-## Живые кадры (динамические волны)
+Channels are independent: A and B can run different waves at the same time.
 
-Модуль может считать сигнал сам — например, синусами — и складывать кадры в очередь,
-откуда их забирает цикл `B0`:
+### 2.3 Timers
+
+```python
+def after(delay_ms, callback) -> int         # one-shot timer
+def every(interval_ms, callback) -> int      # repeating timer
+def cancel(timer_id)                         # drop a timer
+```
+
+Timers live on the engine loop and the callback runs in the Tk thread (like `tick`).
+When the session stops, all of the module's timers are cancelled automatically, so no
+callbacks are left hanging.
+
+## 3. Live frames (dynamic waves)
+
+A module can compute its own signal — sines, for example — and push frames into the
+queue that the `B0` loop drains:
 
 ```python
 import math
 
 def tick(self, app, dt_ms):
     self.time += dt_ms / 1000.0
-    if app.pending_frames("A") > 3:      # не копим задержку
+    if app.pending_frames("A") > 3:      # do not build up latency
         return
     freq = [int(20 + 5 * math.sin(self.time * 11 + i)) for i in range(4)]
     level = [int(60 + 20 * math.sin(self.time * 1.9))] * 4
-    app.append_waveform(freq, level, "A")     # один кадр = окно 100 мс
+    app.append_waveform(freq, level, "A")     # one frame = one 100 ms window
 ```
 
-| Метод | Что делает |
+| Method | What it does |
 |---|---|
-| `append_waveform(freqs, ints, channel="A")` | добавить один кадр: 4 частоты (1…255) и 4 интенсивности (0…100); `False`, если Coyote не подключён |
-| `append_waveforms(frames, channel="A")` | добавить пачку `[(freqs, ints), ...]`; тоже возвращает `bool` |
-| `pending_frames(channel="A") -> int` | сколько кадров ещё не проиграно — для темпа |
-| `clear_waveform(channel="A")` | очистить очередь |
+| `append_waveform(freqs, ints, channel="A")` | add one frame: 4 frequencies (1…255) and 4 intensities (0…100); `False` if no Coyote is connected |
+| `append_waveforms(frames, channel="A")` | add a batch `[(freqs, ints), ...]`; also returns `bool` |
+| `pending_frames(channel="A") -> int` | frames not played yet — for pacing |
+| `clear_waveform(channel="A")` | clear the queue |
 
-Приоритет источников на канал: **temp → живая очередь → ambient → тишина**.
-Очередь держит до 100 кадров (10 секунд); при переполнении выбрасывается самый старый,
-чтобы задержка не росла. Цикл `B0` общий, поэтому добавление кадров не сбивает ритм.
+Source priority per channel: **temp → live queue → ambient → silence**. The queue holds up
+to 100 frames (10 seconds); on overflow the oldest frame is dropped so latency does not
+grow. The `B0` loop is shared, so adding frames does not break the rhythm.
 
-> ⚠️ **Не крутите `while` без ограничения в `tick`.** Если Coyote не подключён,
-> `append_waveform` возвращает `False`, а `pending_frames` — `0`: условие
-> `while pending < 3` никогда не выполнится, и приложение зависнет (тик идёт в Tk-потоке).
-> Правильно — проверить устройство и ограничить число итераций:
+> ⚠️ **Do not spin an unbounded `while` loop in `tick`.** If no Coyote is connected,
+> `append_waveform` returns `False` and `pending_frames` returns `0`: a
+> `while pending < 3` condition never becomes true and the application hangs (the tick runs
+> in the Tk thread). Check the device and bound the iteration count instead:
 >
 > ```python
 > def tick(self, app, dt_ms):
@@ -100,145 +129,177 @@ def tick(self, app, dt_ms):
 >             break
 > ```
 
-Пример — `user_logic/sine_demo.py`.
+A full example is `user_logic/sine_demo.py`.
 
-## Триггер PawPrint
+## 4. PawPrint trigger reset
 
-Если устройство настроено мобильным приложением, у него может быть выбран режим
-триггера. При подключении мы всё равно отправляем `0x50` в режиме no-trigger, так что
-конфигурация приложения заменяется нашей. Отдельно можно обнулить накопленный параметр:
-
-```python
-app.reset_trigger("pawprint-1")   # команда 0x5F
-```
-
-Команда сбрасывает параметр триггера в 0, но не снимает активные состояния — если
-триггер уже сработал, его нужно выключить самим режимом (`0x50` no-trigger).
-
-## Окно модуля
-
-`app.window(...)` создаёт отдельный `Toplevel` и возвращает его. Создавать в `init`
-(это Tk-поток). Все окна закрываются автоматически при остановке сессии.
+If the device was configured by the mobile app, it may have a trigger mode selected.
+On connect REnard always sends `0x50` in no-trigger mode, so the app's configuration is
+replaced by ours. The accumulated parameter can be zeroed separately:
 
 ```python
-win = app.window("Калибровка", (420, 420))
-win.layout("grid")        # "grid" (по умолчанию, квадратная сетка) | "column" | "row" | "free"
+app.reset_trigger("pawprint-1")   # command 0x5F
 ```
 
-### Виджеты
+The command resets the trigger parameter to 0 but does not clear active states — if the
+trigger already fired, it has to be turned off by the mode itself (`0x50` no-trigger).
 
-| Метод | Что даёт |
+## 5. Module window
+
+`app.window(...)` creates a separate `Toplevel` and returns it. Create it in `init`
+(that is the Tk thread). All windows are closed automatically when the session stops.
+
+```python
+win = app.window("Calibration", (420, 420))
+win.layout("grid")        # "grid" (default, square grid) | "column" | "row" | "free"
+```
+
+### 5.1 Layout
+
+| Mode | Result |
 |---|---|
-| `win.touchpad(caption, on_enter, on_leave, on_touch, on_release)` | площадка с координатами 0…1 |
-| `win.button(text, on_click, on_press, on_release)` | кнопка |
-| `win.field(caption, value, minimum, maximum, step, on_change)` | LCD-счётчик с подписью |
-| `win.slider(caption, value, minimum, maximum, step, on_change)` | плавная регулировка |
-| `win.bar(caption, value, maximum)` | полоса-индикатор, `set()/get()` |
-| `win.pill(caption, options, value, on_change)` | переключатель из вариантов |
-| `win.paw_selector(caption, on_change)` | выбор одного PawPrint по цвету |
-| `win.label(text)` | текстовая строка |
-| `win.group(caption, layout="column")` | контейнер с теми же фабриками внутри |
-| `win.layout(mode)` | перестроить раскладку |
-| `win.free(widget, x, y, w, h)` | ручное размещение в долях 0…1 (включает режим `free`) |
-| `win.on_close(callback)` / `win.close()` | закрытие окна |
+| `grid` | square grid, `round(sqrt(count))` columns (default) |
+| `column` | one widget per row |
+| `row` | one widget per column |
+| `free` | manual placement through `win.free(...)` |
 
-Тачпад:
+`win.free(widget, x, y, w, h)` places a widget in fractions of the window (0…1) and
+switches the window to free mode.
+
+### 5.2 Widgets
+
+| Method | What it gives |
+|---|---|
+| `win.touchpad(caption, on_enter, on_leave, on_touch, on_release)` | pad reporting coordinates 0…1 |
+| `win.button(text, on_click, on_press, on_release)` | button |
+| `win.field(caption, value, minimum, maximum, step, on_change)` | LCD counter with a caption (alias `win.lcd`) |
+| `win.slider(caption, value, minimum, maximum, step, decimals, on_change)` | smooth control |
+| `win.bar(caption, value, maximum)` | indicator bar, `set()` / `get()` |
+| `win.pill(caption, options, value, on_change)` | switch between options |
+| `win.paw_selector(caption, on_change)` | pick one PawPrint by colour |
+| `win.paw_calibrator(caption, on_change)` | two-position angle calibration panel |
+| `win.label(text)` | text row |
+| `win.canvas(height=70)` | empty dark canvas for custom drawing |
+| `win.group(caption, layout="column")` | container with the same factories inside |
+| `win.layout(mode)` | rebuild the layout |
+| `win.free(widget, x, y, w, h)` | manual placement in fractions 0…1 |
+| `win.on_close(callback)` / `win.close()` / `win.closed()` | window close handling |
+
+### 5.3 Touchpad
 
 ```python
-pad = win.touchpad("Зона", on_touch=lambda x, y: print(x, y))
-pad.relative(120, 40)        # -> (0.6, 0.45) для площадки 200×90
-pad.get_rel_mouse_pos()      # последняя позиция в долях 0…1
+pad = win.touchpad("Zone", on_touch=lambda x, y: print(x, y))
+pad.relative(120, 40)        # -> (0.6, 0.45) for a 200×90 pad
+pad.get_rel_mouse_pos()      # last position in fractions 0…1
 ```
 
-Кнопка: `on_click` — по отпусканию внутри, `on_press` / `on_release` — по факту нажатия.
+### 5.4 Button and field
 
-Поле: `field.get()`, `field.set(value, notify=False)`; `on_change(value)` при изменении.
+A button calls `on_click` on release inside it, and `on_press` / `on_release` on the
+actual press and release. A field has `field.get()` and `field.set(value, notify=False)`;
+`on_change(value)` fires when the value changes.
 
-Слайдер: `slider.get()`, `slider.set(value, notify=False)`, значение округляется по `step`.
+### 5.5 Slider, bar and pill
 
-Бар: `bar.set(value)`, `bar.get()`.
+A slider has `slider.get()` and `slider.set(value, notify=False)`; the value is rounded by
+`step` and formatted with `decimals` places, and one wheel notch is one step.
 
-Пилюля: `pill.get()`, `pill.set(value, notify=False)`.
+A bar has `bar.set(value)` and `bar.get()`.
 
-Выбор PawPrint: `selector.get() -> key|None`, `selector.set(key, notify=False)`; фишки сами
-обновляются, когда устройства подключаются/отключаются. Цвет фишки = цвет основного
-индикатора устройства.
+A pill has `pill.get()` and `pill.set(value, notify=False)`.
 
-Группа: `win.group("Заголовок")` — контейнер, внутри те же методы (`group.field(...)`,
-`group.button(...)`); в раскладке окна группа занимает одну ячейку.
+### 5.6 PawPrint selector
 
-Пример целиком — `user_logic/ui_demo.py`.
+`selector.get() -> key|None` and `selector.set(key, notify=False)`. The chips refresh
+themselves when devices connect or disconnect. A chip colour is the colour of the device's
+main indicator.
 
+### 5.7 Groups
 
-## PawPrintDevice
+`win.group("Caption")` is a container with the same methods inside (`group.field(...)`,
+`group.button(...)`, ...); in the window layout a group occupies one cell.
+
+### 5.8 Calibration panel
+
+`win.paw_calibrator("Caption")` calibrates PawPrint positions from their angles. The public
+methods are `included_keys()`, `set_included(key, included=True)`, `ranges()`,
+`distance(position)`, `distances()` and `refresh()`; `on_change()` fires when a box or the
+included set changes.
+
+A complete example is `user_logic/ui_demo.py`.
+
+## 6. PawPrintDevice
 
 ```python
-def set_led(color: LedColor)                  # 0x70 <color>: постоянный цвет плечевых огней
-def set_led_blink(c1, c2, speed)              # 0x70 <c1> <c2> <speed>; speed: 1 медленно, 2 быстро, 3 стоп
+def set_led(color: LedColor)                  # 0x70 <color>: constant shoulder-light colour
+def set_led_blink(c1, c2, speed)              # 0x70 <c1> <c2> <speed>; speed: 1 slow, 2 fast, 3 stop
+def reset_param()                             # 0x5F: reset the current trigger parameter to 0
 
-@property connected -> bool                   # живо ли соединение
-@property battery -> int | None               # заряд из 0x51
-@property raw_frame -> RawFrame | None        # последний D0-кадр
-@property indicator_color -> int | None       # текущий цвет основного индикатора
+@property connected -> bool                   # is the connection alive
+@property battery -> int | None               # level from 0x51
+@property raw_frame -> RawFrame | None        # the last D0 frame
+@property indicator_color -> int | None       # current main-indicator colour
 
-def on_raw(callback)                          # подписка: callback(RawFrame)
-def on_event(callback)                        # подписка: callback(DeviceEvent)
+def on_raw(callback)                          # subscribe: callback(RawFrame)
+def on_event(callback)                        # subscribe: callback(DeviceEvent)
 ```
 
-## CoyoteDevice
+## 7. CoyoteDevice
 
 ```python
-def set_strength(channel, value)              # абсолютная интенсивность 0..200 (зажимается soft limit)
+def set_strength(channel, value)              # absolute intensity 0..200 (clamped by the soft limit)
 def add_strength(channel, step)               # += step
 def reduce_strength(channel, step)            # -= step
 
-@property intensity_a, intensity_b -> int     # фактические значения из B1
-@property streaming -> bool                   # идёт ли сейчас волна
+@property intensity_a, intensity_b -> int     # actual values from B1
+@property streaming -> bool                   # is a wave running now
 @property battery -> int | None
 
-def set_soft_limit(channel, value)            # 0..200, уходит командой BF
-def set_frequency_balance(channel, value)     # 0..255, параметр 1 (BF)
-def set_intensity_balance(channel, value)     # 0..255, параметр 2 (BF)
+def set_soft_limit(channel, value)            # 0..200, sent with BF
+def set_frequency_balance(channel, value)     # 0..255, parameter 1 (BF)
+def set_intensity_balance(channel, value)     # 0..255, parameter 2 (BF)
 
-def play_ambient(waveform, channel="A", loop=True)   # на устройстве напрямую; None — снять
-def play_temp(waveform, channel="A", intensity_delta=0)  # одноразовая; None — снять
+def play_ambient(waveform, channel="A", loop=True)       # takes a Waveform, not a path; None removes
+def play_temp(waveform, channel="A", intensity_delta=0)  # one-shot; None removes
 def is_ambient_playing(channel="A") -> bool
 def is_temp_playing(channel="A") -> bool
-def stop_pulses()                                    # тишина на обоих каналах
-def disable_output()                                 # стоп: интенсивность 0/0 + тишина
+def stop_pulses()                                    # silence on both channels
+def disable_output()                                 # stop: intensity 0/0 + silence
 ```
 
-## LedColor (IntEnum)
+## 8. LedColor (IntEnum)
 
 ```python
 LedColor.OFF, YELLOW, RED, PURPLE, BLUE, CYAN, GREEN, WHITE
 ```
 
-Значения — обычные int (0…7), можно передавать куда угодно как число.
+The values are plain ints (0…7), so a colour can be passed anywhere an int is expected.
 
-## Волны
+## 9. Waveforms and frames
 
 ```python
-Waveform.load(path) -> Waveform              # из JSON: {"name", "loop", "frames": [{"freq": [4], "int": [4]}]}
-Waveform.constant(freqs, ints, name="manual")# один кадр, в цикле
-Waveform(name, frames, loop=True)            # из готовых WaveFrame
+Waveform.load(path) -> Waveform              # from JSON: {"name", "loop", "frames": [{"freq": [4], "int": [4]}]}
+Waveform.constant(freqs, ints, name="manual", extended=False)  # one frame, looped
+Waveform(name, frames, loop=True, extended=False)              # from ready WaveFrame objects
 
-WaveFrame(freqs=(…4…), ints=(…4…))           # 4 пары на окно 100 мс
+WaveFrame(freqs=(…4…), ints=(…4…))           # 4 pairs per 100 ms window
 ```
 
-Кадр = одно выходное окно 100 мс: 4 значения частоты (10…240, это период в мс) и
-4 значения интенсивности (0…100).
+A frame is one 100 ms output window: four frequency values (10…240, a compressed period
+code: 10 = 10 ms, 240 = 1000 ms) and four intensity values (0…100). `extended=True` allows
+frequencies below 10 (down to 1); the protocol documents only 10…240, so extended values are
+an experiment — see [waves and sensation](waves.md).
 
-## Входящие данные
+## 10. Incoming data
 
 ```python
 RawFrame:
-    color: int            # 0..7, цвет основного индикатора
-    sequence: int         # номер кадра, 0..255
+    color: int            # 0..7, main-indicator colour
+    sequence: int         # frame number, 0..255
     button_pressed: bool
     acceleration: int     # 0..255
-    angle_x, angle_y, angle_z: int   # -128..127 (знаковые)
-    external_voltage: int # 0..210 -> 0.00..2.10 В
+    angle_x, angle_y, angle_z: int   # -128..127 (signed)
+    external_voltage: int # 0..210 -> 0.00..2.10 V
 
 DeviceEvent:
     kind: str             # "activate" | "deactivate" | "param_change"
@@ -246,10 +307,18 @@ DeviceEvent:
     param: int
 ```
 
-## Чего пока нет
+## 11. Not available yet
 
 ```python
-app.add_intensity(channel, delta)   # инкремент через промежуточный аккумулятор
+app.add_intensity(channel, delta)   # increment through an intermediate accumulator
 ```
 
-Временное изменение интенсивности уже есть — через `intensity_delta` у `play_temp`.
+A temporary intensity change already exists — through `intensity_delta` on `play_temp`.
+
+## See also
+
+- [Coyote 3.0 protocol](coyote_v3.md) — what `CoyoteDevice` sends over BLE.
+- [numpy frames](frames.md) — building live frames with `engine.Frame`.
+- [Waves and sensation](waves.md) — the waveform JSON format and what the numbers feel like.
+- [Module sandbox](sandbox.md) — the restrictions a module runs under.
+- [Scripting layer](scripting.md) — the design notes behind the session model.
