@@ -397,6 +397,362 @@ class PawSelector(ttk.Frame):
         super().destroy()
 
 
+class PawCalibrator(ttk.Frame):
+    """Hold-to-calibrate PawPrint position boxes with a live signed distance.
+
+    Every connected PawPrint gets a row: indicator colour, an "include"
+    checkbox and a pair of press-and-hold buttons ("Calibrate pos 1" and
+    "Calibrate pos 2"). While a button is held the widget samples ``angle_x``,
+    ``angle_y`` and ``angle_z`` from the ``raw_frame`` of every included device
+    (frames arrive ~10 Hz, the widget polls at 20 Hz) and keeps the min/max per
+    axis. Releasing the button stores that box for the selected position.
+    Pressing a row button starts the same widget-wide calibration, so all
+    included PawPrints can be moved to the position together.
+
+    Distance for one device and one position (per-axis overshoot over x/y/z)::
+
+        outside = sum(max(0, min_axis - angle, angle - max_axis))
+        margin  = min(angle - min_axis, max_axis - angle)
+        value   = -margin  if outside == 0   (inside the box: deeper is lower)
+                  outside  if outside > 0    (outside the box: positive)
+
+    Aggregation over included devices calibrated for that position: if any
+    device value is positive, the total is the sum of only the positive
+    values; otherwise it is the sum of the negative values. With no calibrated
+    device (or no current frame) the distance is ``None`` and the label shows
+    an en dash.
+    """
+
+    REFRESH_MS = 500
+    UPDATE_MS = 50
+    AXES = ("x", "y", "z")
+    POSITIONS = ("pos1", "pos2")
+
+    def __init__(
+        self,
+        parent,
+        engine=None,
+        on_change: Optional[Callable[[], None]] = None,
+        caption: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.on_change = sandbox.guard(on_change)
+        self._alive = True
+        self._keys: list[str] = []
+        self._rows: dict[str, ttk.Frame] = {}
+        self._buttons: dict[str, tuple[ttk.Button, ttk.Button]] = {}
+        self._vars: dict[str, tk.BooleanVar] = {}
+        self._ranges: dict[str, dict[str, dict[str, float]]] = {}
+        self._recording: Optional[str] = None
+        self._rec_min: dict[str, dict[str, float]] = {}
+        self._rec_max: dict[str, dict[str, float]] = {}
+        self._rec_samples: dict[str, int] = {}
+        self._empty_label: Optional[ttk.Label] = None
+
+        if caption:
+            ttk.Label(self, text=caption).pack(anchor="w")
+        self.rows = ttk.Frame(self)
+        self.rows.pack(fill="x")
+        self.pos1_label = ttk.Label(self, text=self._distance_text("pos1", None))
+        self.pos1_label.pack(anchor="w", pady=(6, 0))
+        self.pos2_label = ttk.Label(self, text=self._distance_text("pos2", None))
+        self.pos2_label.pack(anchor="w")
+
+        self._rebuild()
+        self._update_labels()
+        self._auto_refresh()
+        self._auto_update()
+
+    # ------------------------------------------------------------------ devices
+    def _pawprints(self) -> dict[str, object]:
+        if self.engine is None:
+            return {}
+        result = {}
+        for key in sorted(getattr(self.engine, "pawprints", {})):
+            device = self.engine.get_pawprint(key)
+            if device is not None and getattr(device, "connected", False):
+                result[key] = device
+        return result
+
+    def _included_value(self, key: str) -> bool:
+        variable = self._vars.get(key)
+        return bool(variable is not None and variable.get())
+
+    def included_keys(self) -> list[str]:
+        """Connected PawPrint keys whose "include" checkbox is ticked."""
+        return [key for key in self._keys if self._included_value(key)]
+
+    def set_included(self, key: str, included: bool = True) -> None:
+        """Check or uncheck a device programmatically (same as clicking the box)."""
+        variable = self._vars.get(key)
+        if variable is None:
+            return
+        variable.set(bool(included))
+        self._on_inclusion_changed()
+
+    # ------------------------------------------------------------------ layout
+    def refresh(self) -> None:
+        """Re-scan connected PawPrints and redraw rows (also samples a hold)."""
+        self._rebuild(force=True)
+        if self._recording is not None:
+            self._record_sample()
+        self._update_labels()
+
+    def _rebuild(self, force: bool = False) -> None:
+        devices = self._pawprints()
+        keys = sorted(devices)
+        if not force and keys == self._keys:
+            return
+        for row in self._rows.values():
+            row.destroy()
+        self._rows.clear()
+        self._buttons.clear()
+        for key in list(self._vars):
+            if key not in devices:
+                self._vars.pop(key, None)
+        if self._empty_label is not None:
+            self._empty_label.destroy()
+            self._empty_label = None
+        self._keys = keys
+        for key in keys:
+            if key not in self._vars:
+                self._vars[key] = tk.BooleanVar(master=self, value=True)
+            self._make_row(key, devices[key])
+        if not keys:
+            self._empty_label = ttk.Label(
+                self.rows, text="none connected", foreground=DARK["muted"]
+            )
+            self._empty_label.pack(anchor="w")
+        self._update_labels()
+
+    def _make_row(self, key: str, device) -> None:
+        row = ttk.Frame(self.rows)
+        row.pack(fill="x", pady=1)
+
+        color = int(getattr(device, "led_color", 1) or 1)
+        swatch = tk.Canvas(
+            row,
+            width=18,
+            height=18,
+            bg=DARK["panel"],
+            highlightthickness=1,
+            highlightbackground=DARK["border"],
+            bd=0,
+        )
+        swatch.create_rectangle(
+            1, 1, 17, 17, outline="", fill=PAWPRINT_COLORS.get(color, "#888888")
+        )
+        swatch.pack(side="left", padx=(0, 4))
+
+        include = ttk.Checkbutton(
+            row,
+            text="include",
+            variable=self._vars[key],
+            command=self._on_inclusion_changed,
+        )
+        include.pack(side="left")
+
+        pos1 = ttk.Button(row, text="Calibrate pos 1", takefocus=False)
+        pos1.pack(side="left", padx=(6, 2))
+        pos1.bind("<ButtonPress-1>", lambda _event: self._start_calibration("pos1"))
+        pos1.bind("<ButtonRelease-1>", lambda _event: self._stop_calibration())
+
+        pos2 = ttk.Button(row, text="Calibrate pos 2", takefocus=False)
+        pos2.pack(side="left")
+        pos2.bind("<ButtonPress-1>", lambda _event: self._start_calibration("pos2"))
+        pos2.bind("<ButtonRelease-1>", lambda _event: self._stop_calibration())
+
+        self._rows[key] = row
+        self._buttons[key] = (pos1, pos2)
+
+    # ------------------------------------------------------------- калибровка
+    def _angles_for(self, key: str) -> Optional[dict[str, float]]:
+        if self.engine is None:
+            return None
+        device = self.engine.get_pawprint(key)
+        if device is None or not getattr(device, "connected", False):
+            return None
+        return self._angles(device)
+
+    @classmethod
+    def _angles(cls, device) -> Optional[dict[str, float]]:
+        """Angles from ``device.raw_frame``; a plain angle_* device also works."""
+        frame = getattr(device, "raw_frame", None)
+        source = frame if frame is not None else device
+        values = {}
+        for axis in cls.AXES:
+            raw = getattr(source, f"angle_{axis}", None)
+            if raw is None:
+                return None
+            try:
+                values[axis] = float(raw)
+            except (TypeError, ValueError):
+                return None
+        return values
+
+    def _start_calibration(self, position: str) -> None:
+        """Start recording min/max for all included devices (button press)."""
+        if position not in self.POSITIONS:
+            return
+        if self._recording == position:
+            return
+        if self._recording is not None:
+            self._stop_calibration()
+        self._recording = position
+        self._rec_min = {}
+        self._rec_max = {}
+        self._rec_samples = {}
+        self._record_sample()
+        self._update_labels()
+
+    def _stop_calibration(self) -> None:
+        """Stop the hold, store the recorded boxes and notify the module."""
+        position = self._recording
+        if position is None:
+            return
+        self._record_sample()
+        self._recording = None
+        included = set(self.included_keys())
+        changed = False
+        for key, mins in self._rec_min.items():
+            if key not in included:
+                continue
+            maxs = self._rec_max.get(key)
+            if maxs is None:
+                continue
+            box = self._ranges.setdefault(key, {})
+            box[position] = {
+                "x_min": mins["x"],
+                "x_max": maxs["x"],
+                "y_min": mins["y"],
+                "y_max": maxs["y"],
+                "z_min": mins["z"],
+                "z_max": maxs["z"],
+                "samples": self._rec_samples.get(key, 0),
+            }
+            changed = True
+        self._rec_min = {}
+        self._rec_max = {}
+        self._rec_samples = {}
+        self._update_labels()
+        if changed:
+            self._notify()
+
+    def _record_sample(self) -> None:
+        if self._recording is None:
+            return
+        for key in self.included_keys():
+            angles = self._angles_for(key)
+            if angles is None:
+                continue
+            mins = self._rec_min.get(key)
+            if mins is None:
+                self._rec_min[key] = dict(angles)
+                self._rec_max[key] = dict(angles)
+            else:
+                maxs = self._rec_max[key]
+                for axis in self.AXES:
+                    value = angles[axis]
+                    if value < mins[axis]:
+                        mins[axis] = value
+                    if value > maxs[axis]:
+                        maxs[axis] = value
+            self._rec_samples[key] = self._rec_samples.get(key, 0) + 1
+
+    def ranges(self) -> dict[str, dict[str, dict[str, float]]]:
+        """Copy of recorded boxes: key -> {"pos1": {...}, "pos2": {...}}."""
+        return {
+            key: {position: dict(values) for position, values in positions.items()}
+            for key, positions in self._ranges.items()
+        }
+
+    # --------------------------------------------------------------- дистанция
+    @classmethod
+    def _device_distance(cls, angles: dict[str, float], box: dict[str, float]) -> float:
+        outside = 0.0
+        margin: Optional[float] = None
+        for axis in cls.AXES:
+            angle = angles[axis]
+            low = float(box[f"{axis}_min"])
+            high = float(box[f"{axis}_max"])
+            outside += max(0.0, low - angle, angle - high)
+            axis_margin = min(angle - low, high - angle)
+            margin = axis_margin if margin is None else min(margin, axis_margin)
+        if outside > 0:
+            return outside
+        return -(margin or 0.0)
+
+    def distance(self, position: str) -> Optional[float]:
+        """Aggregated distance for "pos1"/"pos2", or None when not calibrated."""
+        if position not in self.POSITIONS:
+            return None
+        values = []
+        for key in self.included_keys():
+            angles = self._angles_for(key)
+            box = self._ranges.get(key, {}).get(position)
+            if angles is None or box is None:
+                continue
+            values.append(self._device_distance(angles, box))
+        if not values:
+            return None
+        positives = [value for value in values if value > 0]
+        if positives:
+            return sum(positives)
+        return sum(values)
+
+    def distances(self) -> dict[str, Optional[float]]:
+        return {position: self.distance(position) for position in self.POSITIONS}
+
+    @staticmethod
+    def _distance_text(position: str, value: Optional[float]) -> str:
+        number = "–" if value is None else f"{value:.1f}"
+        return f"pos {position[-1]} distance: {number}"
+
+    def _update_labels(self) -> None:
+        values = self.distances()
+        self.pos1_label.configure(text=self._distance_text("pos1", values["pos1"]))
+        self.pos2_label.configure(text=self._distance_text("pos2", values["pos2"]))
+
+    def _on_inclusion_changed(self) -> None:
+        self._update_labels()
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    # ------------------------------------------------------------------- таймеры
+    def _auto_refresh(self) -> None:
+        if not self._alive:
+            return
+        try:
+            self._rebuild()
+            self.after(self.REFRESH_MS, self._auto_refresh)
+        except tk.TclError:
+            self._alive = False
+
+    def _auto_update(self) -> None:
+        if not self._alive:
+            return
+        try:
+            self._tick()
+            self.after(self.UPDATE_MS, self._auto_update)
+        except tk.TclError:
+            self._alive = False
+
+    def _tick(self) -> None:
+        if not self._alive:
+            return
+        if self._recording is not None:
+            self._record_sample()
+        self._update_labels()
+
+    def destroy(self) -> None:
+        self._alive = False
+        super().destroy()
+
+
 class ModuleFactories:
     """Фабрики виджетов, общие для окна и групп."""
 
@@ -426,6 +782,11 @@ class ModuleFactories:
 
     def paw_selector(self, caption: str = "", **kwargs) -> PawSelector:
         return self._add(PawSelector(self.body, engine=self.engine, caption=caption, **kwargs))
+
+    def paw_calibrator(self, caption: str = "", **kwargs) -> PawCalibrator:
+        return self._add(
+            PawCalibrator(self.body, engine=self.engine, caption=caption, **kwargs)
+        )
 
     def label(self, text: str) -> ttk.Label:
         return self._add(ttk.Label(self.body, text=text))
