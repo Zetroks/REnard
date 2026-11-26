@@ -398,16 +398,21 @@ class PawSelector(ttk.Frame):
 
 
 class PawCalibrator(ttk.Frame):
-    """Hold-to-calibrate PawPrint position boxes with a live signed distance.
+    """Toggle-to-calibrate PawPrint position boxes with a live signed distance.
 
-    Every connected PawPrint gets a row: indicator colour, an "include"
-    checkbox and a pair of press-and-hold buttons ("Calibrate pos 1" and
-    "Calibrate pos 2"). While a button is held the widget samples ``angle_x``,
+    The widget has exactly two calibration buttons at the top: "Calibrate pos 1"
+    and "Calibrate pos 2". Clicking one starts recording min/max angles for that
+    position; the label changes to "Stop pos N" and clicking it again stops the
+    recording and stores the box. Starting one position stops the other, so the
+    two positions are mutually exclusive.
+
+    Every connected PawPrint gets a row with only its indicator colour and an
+    "include" checkbox. While recording, the widget samples ``angle_x``,
     ``angle_y`` and ``angle_z`` from the ``raw_frame`` of every included device
     (frames arrive ~10 Hz, the widget polls at 20 Hz) and keeps the min/max per
-    axis. Releasing the button stores that box for the selected position.
-    Pressing a row button starts the same widget-wide calibration, so all
-    included PawPrints can be moved to the position together.
+    axis. Only devices that produced frames during that recording get a stored
+    box; excluded devices are ignored. Moving every included PawPrint to the
+    position during one recording therefore calibrates them together.
 
     Distance for one device and one position (per-axis overshoot over x/y/z)::
 
@@ -441,7 +446,6 @@ class PawCalibrator(ttk.Frame):
         self._alive = True
         self._keys: list[str] = []
         self._rows: dict[str, ttk.Frame] = {}
-        self._buttons: dict[str, tuple[ttk.Button, ttk.Button]] = {}
         self._vars: dict[str, tk.BooleanVar] = {}
         self._ranges: dict[str, dict[str, dict[str, float]]] = {}
         self._recording: Optional[str] = None
@@ -452,6 +456,18 @@ class PawCalibrator(ttk.Frame):
 
         if caption:
             ttk.Label(self, text=caption).pack(anchor="w")
+        self.toolbar = ttk.Frame(self)
+        self.toolbar.pack(fill="x", pady=(0, 4))
+        self.pos_buttons: dict[str, ttk.Button] = {}
+        for position in self.POSITIONS:
+            button = ttk.Button(
+                self.toolbar,
+                text=self._calibrate_text(position),
+                takefocus=False,
+                command=lambda p=position: self._start_calibration(p),
+            )
+            button.pack(side="left", padx=(0, 4))
+            self.pos_buttons[position] = button
         self.rows = ttk.Frame(self)
         self.rows.pack(fill="x")
         self.pos1_label = ttk.Label(self, text=self._distance_text("pos1", None))
@@ -493,7 +509,7 @@ class PawCalibrator(ttk.Frame):
 
     # ------------------------------------------------------------------ layout
     def refresh(self) -> None:
-        """Re-scan connected PawPrints and redraw rows (also samples a hold)."""
+        """Re-scan connected PawPrints and redraw rows (also samples a recording)."""
         self._rebuild(force=True)
         if self._recording is not None:
             self._record_sample()
@@ -507,7 +523,6 @@ class PawCalibrator(ttk.Frame):
         for row in self._rows.values():
             row.destroy()
         self._rows.clear()
-        self._buttons.clear()
         for key in list(self._vars):
             if key not in devices:
                 self._vars.pop(key, None)
@@ -553,18 +568,7 @@ class PawCalibrator(ttk.Frame):
         )
         include.pack(side="left")
 
-        pos1 = ttk.Button(row, text="Calibrate pos 1", takefocus=False)
-        pos1.pack(side="left", padx=(6, 2))
-        pos1.bind("<ButtonPress-1>", lambda _event: self._start_calibration("pos1"))
-        pos1.bind("<ButtonRelease-1>", lambda _event: self._stop_calibration())
-
-        pos2 = ttk.Button(row, text="Calibrate pos 2", takefocus=False)
-        pos2.pack(side="left")
-        pos2.bind("<ButtonPress-1>", lambda _event: self._start_calibration("pos2"))
-        pos2.bind("<ButtonRelease-1>", lambda _event: self._stop_calibration())
-
         self._rows[key] = row
-        self._buttons[key] = (pos1, pos2)
 
     # ------------------------------------------------------------- калибровка
     def _angles_for(self, key: str) -> Optional[dict[str, float]]:
@@ -591,11 +595,26 @@ class PawCalibrator(ttk.Frame):
                 return None
         return values
 
+    def _calibrate_text(self, position: str) -> str:
+        """Label for a position button: "Stop pos N" while it is recording."""
+        state = "Stop" if self._recording == position else "Calibrate"
+        return f"{state} pos {position[-1]}"
+
+    def _refresh_buttons(self) -> None:
+        for position, button in self.pos_buttons.items():
+            button.configure(text=self._calibrate_text(position))
+
     def _start_calibration(self, position: str) -> None:
-        """Start recording min/max for all included devices (button press)."""
+        """Toggle recording for a position (the top button command).
+
+        Clicking the button of the position that is already recording stops it.
+        Clicking the other position first stops and stores the current
+        recording, then starts the new one (positions are mutually exclusive).
+        """
         if position not in self.POSITIONS:
             return
         if self._recording == position:
+            self._stop_calibration()
             return
         if self._recording is not None:
             self._stop_calibration()
@@ -604,15 +623,17 @@ class PawCalibrator(ttk.Frame):
         self._rec_max = {}
         self._rec_samples = {}
         self._record_sample()
+        self._refresh_buttons()
         self._update_labels()
 
     def _stop_calibration(self) -> None:
-        """Stop the hold, store the recorded boxes and notify the module."""
+        """Stop recording, store the boxes and notify the module."""
         position = self._recording
         if position is None:
             return
         self._record_sample()
         self._recording = None
+        self._refresh_buttons()
         included = set(self.included_keys())
         changed = False
         for key, mins in self._rec_min.items():

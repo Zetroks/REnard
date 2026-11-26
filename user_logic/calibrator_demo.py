@@ -1,8 +1,8 @@
-"""Showcase: calibrate PawPrint positions with hold buttons and watch the distance.
+"""Showcase: calibrate PawPrint positions with toggle buttons and watch the distance.
 
-Hold "Calibrate pos 1" while every included PawPrint sits at position 1, then
-release; repeat for position 2. The widget records the angle box per device and
-shows a live signed distance: negative inside the box, positive outside.
+Click "Calibrate pos 1" while every included PawPrint sits at position 1, then
+click "Stop pos 1"; repeat for position 2. The widget records the angle box per
+device and shows a live signed distance: negative inside the box, positive outside.
 """
 
 from engine import Module
@@ -12,8 +12,8 @@ class CalibratorDemo(Module):
     TITLE = "Calibrator"
     SIZE = (520, 420)
     INSTRUCTION = (
-        "Hold Calibrate pos 1 while you move every included PawPrint to "
-        "position 1, then do the same for pos 2."
+        "Click Calibrate pos 1 while you move every included PawPrint to "
+        "position 1, then click Stop pos 1; do the same for pos 2."
     )
 
     def init(self, app):
