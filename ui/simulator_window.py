@@ -15,7 +15,7 @@ class SimulatorWindow(tk.Toplevel):
     def __init__(self, master, engine) -> None:
         super().__init__(master)
         self.engine = engine
-        self.title("Симулятор DG-LAB")
+        self.title("DG-LAB simulator")
         self.geometry("620x620")
         self.minsize(520, 500)
         self.configure(bg=DARK["bg"])
@@ -31,10 +31,10 @@ class SimulatorWindow(tk.Toplevel):
         bar = ttk.Frame(self, padding=(10, 8))
         bar.pack(fill="x")
         self.toggle_button = ttk.Button(
-            bar, text="Включить симуляцию", command=self._toggle
+            bar, text="Enable simulation", command=self._toggle
         )
         self.toggle_button.pack(side="left")
-        self.status_var = tk.StringVar(value="выключен")
+        self.status_var = tk.StringVar(value="disabled")
         ttk.Label(bar, textvariable=self.status_var, foreground=DARK["muted"]).pack(
             side="left", padx=(10, 0)
         )
@@ -60,12 +60,12 @@ class SimulatorWindow(tk.Toplevel):
         self._scope_seq = -1
 
         active = self.engine.simulator_active
-        self.toggle_button.configure(text="Выключить симуляцию" if active else "Включить симуляцию")
-        self.status_var.set("включён" if active else "выключен")
+        self.toggle_button.configure(text="Disable simulation" if active else "Enable simulation")
+        self.status_var.set("enabled" if active else "disabled")
         if not active:
             ttk.Label(
                 self.body,
-                text="Симуляция выключена. Нажмите «Включить симуляцию», чтобы работать без железа.",
+                text="Simulation is off. Click \"Enable simulation\" to work without hardware.",
                 foreground=DARK["muted"],
             ).pack(anchor="w", pady=10)
             return
@@ -76,7 +76,7 @@ class SimulatorWindow(tk.Toplevel):
 
     def _build_coyote(self) -> None:
         coyote = self.engine.coyote
-        frame = ttk.LabelFrame(self.body, text="Coyote (виртуальный)", padding=8)
+        frame = ttk.LabelFrame(self.body, text="Coyote (virtual)", padding=8)
         frame.pack(fill="x", pady=(0, 8))
 
         head = ttk.Frame(frame)
@@ -123,7 +123,7 @@ class SimulatorWindow(tk.Toplevel):
         device = self.engine.get_pawprint(key)
         if device is None:
             return
-        frame = ttk.LabelFrame(self.body, text=f"{key} (виртуальный)", padding=8)
+        frame = ttk.LabelFrame(self.body, text=f"{key} (virtual)", padding=8)
         frame.pack(fill="x", pady=(0, 8))
 
         top = ttk.Frame(frame)
@@ -132,7 +132,7 @@ class SimulatorWindow(tk.Toplevel):
         pressed = tk.BooleanVar(master=self, value=device.button_pressed)
         button = tk.Button(
             top,
-            text="Кнопка: нажата" if device.button_pressed else "Кнопка: отпущена",
+            text="Button: pressed" if device.button_pressed else "Button: released",
             relief="flat",
             bg=DARK["button"],
             fg=DARK["fg"],
@@ -144,7 +144,7 @@ class SimulatorWindow(tk.Toplevel):
 
         swatch = ColorButton(top, color=device.color, command=lambda color, k=key: self._set_color(k, color))
         swatch.pack(side="left", padx=(10, 0))
-        ttk.Label(top, text="цвет индикатора", foreground=DARK["muted"]).pack(side="left", padx=(6, 0))
+        ttk.Label(top, text="indicator color", foreground=DARK["muted"]).pack(side="left", padx=(6, 0))
 
         middle = ttk.Frame(frame)
         middle.pack(fill="x", pady=(6, 0))
@@ -164,9 +164,9 @@ class SimulatorWindow(tk.Toplevel):
 
         right = ttk.Frame(middle)
         right.pack(side="left", fill="both", expand=True, padx=(10, 0))
-        angle_z = self._slider_row(right, "угол Z", -128, 127, device.angle_z,
+        angle_z = self._slider_row(right, "angle Z", -128, 127, device.angle_z,
                                    lambda value, k=key: self._set_angle(k, "z", value))
-        accel = self._slider_row(right, "ускорение", 0, 255, device.acceleration,
+        accel = self._slider_row(right, "acceleration", 0, 255, device.acceleration,
                                  lambda value, k=key: self._set_acceleration(k, value))
         info = tk.StringVar(value="")
         ttk.Label(right, textvariable=info, foreground=DARK["muted"]).pack(anchor="w", pady=(4, 0))
@@ -238,7 +238,7 @@ class SimulatorWindow(tk.Toplevel):
         block = self._paw_blocks.get(key)
         if block is not None:
             block["button"].configure(
-                text="Кнопка: нажата" if device.button_pressed else "Кнопка: отпущена"
+                text="Button: pressed" if device.button_pressed else "Button: released"
             )
 
     def _set_color(self, key: str, color: int) -> None:
@@ -304,8 +304,8 @@ class SimulatorWindow(tk.Toplevel):
         coyote = self.engine.coyote
         blocks = self._paw_blocks.get("_coyote") if isinstance(self._paw_blocks.get("_coyote"), dict) else None
         if self.engine.simulator_active and coyote is not None and blocks:
-            streaming = "волна идёт" if coyote.streaming else "тишина"
-            self.coyote_info.set(f"battery {coyote.battery}% · {streaming} · кадров {coyote.pulse_seq}")
+            streaming = "streaming" if coyote.streaming else "silent"
+            self.coyote_info.set(f"battery {coyote.battery}% · {streaming} · frames {coyote.pulse_seq}")
             for channel in ("A", "B"):
                 block = blocks.get(channel)
                 if block is None:

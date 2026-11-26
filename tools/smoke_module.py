@@ -144,7 +144,7 @@ def main() -> int:
         check("модуль подхвачен из поля", window.engine.module_name == "button_blink.py", str(window.engine.module_name))
         check(
             "статус в UI",
-            window.module_status_var.get() == "модуль: button_blink.py",
+            window.module_status_var.get() == "module: button_blink.py",
             window.module_status_var.get(),
         )
 

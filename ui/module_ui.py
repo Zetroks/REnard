@@ -339,7 +339,7 @@ class PawSelector(ttk.Frame):
             chip.destroy()
         self._chips.clear()
         if not self._keys:
-            ttk.Label(self.row, text="нет подключённых", foreground=DARK["muted"]).pack(side="left")
+            ttk.Label(self.row, text="none connected", foreground=DARK["muted"]).pack(side="left")
             return
         for key in self._keys:
             color = int(getattr(devices[key], "led_color", 1) or 1)
@@ -565,7 +565,7 @@ class ModuleGroup(tk.Frame, ModuleFactories):
 class ModuleWindow(tk.Toplevel, ModuleFactories):
     """Окно модуля: набор виджетов и раскладка."""
 
-    def __init__(self, engine, title: str = "Модуль", size: tuple[int, int] = (360, 360)) -> None:
+    def __init__(self, engine, title: str = "Module", size: tuple[int, int] = (360, 360)) -> None:
         super().__init__()
         self.engine = engine
         self.title(title)

@@ -96,14 +96,14 @@ def apply_dark_theme(root) -> ttk.Style:
 
 # Плечевые огни PawPrint: 0 — выключить, далее палитра протокола.
 LED_PALETTE = {
-    0x00: ("выкл", "#141414"),
-    0x01: ("жёлтый", "#e1b12c"),
-    0x02: ("красный", "#e84118"),
-    0x03: ("фиолетовый", "#8e44ad"),
-    0x04: ("синий", "#2980b9"),
-    0x05: ("голубой", "#00a8a8"),
-    0x06: ("зелёный", "#27ae60"),
-    0x07: ("белый", "#ecf0f1"),
+    0x00: ("off", "#141414"),
+    0x01: ("yellow", "#e1b12c"),
+    0x02: ("red", "#e84118"),
+    0x03: ("purple", "#8e44ad"),
+    0x04: ("blue", "#2980b9"),
+    0x05: ("cyan", "#00a8a8"),
+    0x06: ("green", "#27ae60"),
+    0x07: ("white", "#ecf0f1"),
 }
 
 
@@ -262,7 +262,7 @@ class CoyotePanel(ttk.Frame):
         self.battery_var = tk.StringVar(value="battery: —")
         ttk.Label(header, textvariable=self.battery_var).pack(side="right")
 
-        self.status_var = tk.StringVar(value="не подключён")
+        self.status_var = tk.StringVar(value="not connected")
         ttk.Label(self, textvariable=self.status_var, foreground=DARK["muted"]).pack(anchor="w")
 
         # STOP — сразу под заголовком, чтобы был под рукой.
@@ -309,7 +309,7 @@ class CoyotePanel(ttk.Frame):
 
     def _build_limits(self) -> None:
         section = self.limits_section = CollapsibleSection(
-            self, "Soft limits и балансы", expanded=True
+            self, "Soft limits and balances", expanded=True
         )
         section.pack(fill="x", pady=(10, 0))
 
@@ -348,7 +348,7 @@ class CoyotePanel(ttk.Frame):
 
     def _build_pulse_test(self) -> None:
         section = self.pulse_section = CollapsibleSection(
-            self, "Pulse test: 4 пары × 25 мс (B0)", expanded=False
+            self, "Pulse test: 4 pairs × 25 ms (B0)", expanded=False
         )
         section.pack(fill="x", pady=(6, 0))
         body = section.body
@@ -356,18 +356,18 @@ class CoyotePanel(ttk.Frame):
         self.pulse_channel = tk.StringVar(value="A")
         channel_row = ttk.Frame(body)
         channel_row.pack(fill="x")
-        ttk.Label(channel_row, text="канал:").pack(side="left")
+        ttk.Label(channel_row, text="channel:").pack(side="left")
         for channel in ("A", "B"):
             ttk.Radiobutton(
                 channel_row, text=channel, value=channel, variable=self.pulse_channel
             ).pack(side="left", padx=(6, 0))
 
         hint = (
-            "частота — это период в мс, не Гц: 10 = 100 Гц · 20 = 50 Гц · "
-            "100 = 10 Гц · 240 ≈ 1 Гц\n"
-            "в спецификации 10…240; можно ввести 1…255 для опытов — красное = вне спецификации\n"
-            "интенсивность — 0…100, сила ощущения (не вольты)\n"
-            "4 пары × 25 мс = одно выходное окно 100 мс"
+            "frequency is the period in ms, not Hz: 10 = 100 Hz · 20 = 50 Hz · "
+            "100 = 10 Hz · 240 ≈ 1 Hz\n"
+            "spec range is 10…240; 1…255 allowed for experiments — red = out of spec\n"
+            "intensity is 0…100, perceived strength (not volts)\n"
+            "4 pairs × 25 ms = one 100 ms output window"
         )
         ttk.Label(
             body,
@@ -481,12 +481,12 @@ class CoyotePanel(ttk.Frame):
     def _refresh_stream_status(self) -> None:
         coyote = self.engine.coyote
         if coyote is None or not coyote.connected:
-            self.status_var.set("не подключён")
+            self.status_var.set("not connected")
             return
         address = coyote.descriptor.address if coyote.descriptor else ""
         text = f"connected {address}".strip()
         if getattr(coyote, "streaming", False) and coyote.intensity_a == 0 and coyote.intensity_b == 0:
-            text += " · импульсы идут, уровень 0"
+            text += " · pulses active, level 0"
         self.status_var.set(text)
 
     @staticmethod
@@ -651,7 +651,8 @@ class DGMainWindow(tk.Tk):
     def __init__(self, engine: Engine) -> None:
         super().__init__()
         self.engine = engine
-        self.title("DG-LAB Custom Controller")
+        self.title("REnard")
+        self._apply_icon()
         self.geometry("1280x800")
         self.minsize(width=1000, height=600)
         self.watch_names: list[str] = [
@@ -666,6 +667,22 @@ class DGMainWindow(tk.Tk):
         self._refresh_watches()
 
     # ------------------------------------------------------------------ layout
+    def _apply_icon(self) -> None:
+        """Иконка окна из assets/ (в exe — из бандла)."""
+        try:
+            from engine.paths import resource_path
+
+            icon = resource_path("assets/icon.ico")
+            if icon.is_file():
+                self.iconbitmap(str(icon))
+                return
+            png = resource_path("assets/logo.png")
+            if png.is_file():
+                self._icon_image = tk.PhotoImage(file=str(png))
+                self.iconphoto(True, self._icon_image)
+        except Exception:  # noqa: BLE001 - иконка не критична
+            pass
+
     def _build(self) -> None:
         paned = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
@@ -686,7 +703,7 @@ class DGMainWindow(tk.Tk):
         # Лог — под панелями PawPrint: фиксированная высота, панели забирают остальное.
         log_frame = ttk.Frame(right)
         log_frame.pack(side="bottom", fill="x", padx=5, pady=(0, 5))
-        ttk.Label(log_frame, text="Лог", foreground="#7c8391").pack(anchor="w")
+        ttk.Label(log_frame, text="Log", foreground="#7c8391").pack(anchor="w")
         self.log_view = LogView(log_frame, height=8)
         self.log_view.pack(fill="both", expand=True)
         self._log_version = 0
@@ -711,12 +728,12 @@ class DGMainWindow(tk.Tk):
         self.load_button.pack(side=tk.LEFT, padx=4)
         self.edit_button = ttk.Button(bottom, text="Edit…", command=self._on_edit_module)
         self.edit_button.pack(side=tk.LEFT, padx=(0, 4))
-        self.module_status_var = tk.StringVar(value="модуль: —")
+        self.module_status_var = tk.StringVar(value="module: —")
         ttk.Label(bottom, textvariable=self.module_status_var, foreground="#7f8c8d").pack(
             side=tk.LEFT, padx=(12, 0)
         )
-        ttk.Button(bottom, text="Подключить", command=self._on_connect).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(bottom, text="Симулятор", command=self._on_simulator).pack(
+        ttk.Button(bottom, text="Connect", command=self._on_connect).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bottom, text="Simulator", command=self._on_simulator).pack(
             side=tk.RIGHT, padx=4
         )
 
@@ -757,25 +774,25 @@ class DGMainWindow(tk.Tk):
             self.connect_window.lift()
             return
         window = self.connect_window = tk.Toplevel(self)
-        window.title("Подключение устройств")
+        window.title("Device connection")
         window.geometry("700x420")
         window.transient(self)
         body = ttk.Frame(window, padding=20)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Bluetooth · Подключение", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(body, text="Сохранённые устройства подключаются автоматически.", wraplength=640).pack(anchor="w", pady=10)
+        ttk.Label(body, text="Bluetooth · Connection", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(body, text="Saved devices connect automatically.", wraplength=640).pack(anchor="w", pady=10)
         status = tk.StringVar()
         ttk.Label(body, textvariable=status).pack(anchor="w", pady=6)
         log = tk.Text(body, height=10, wrap="word", font=("Consolas", 10))
         log.pack(fill="both", expand=True, pady=10)
-        button = ttk.Button(body, text="Найти и подключить", command=self.engine.start_connect)
+        button = ttk.Button(body, text="Find and connect", command=self.engine.start_connect)
         button.pack(side="left")
-        ttk.Button(body, text="Закрыть", command=window.destroy).pack(side="right")
+        ttk.Button(body, text="Close", command=window.destroy).pack(side="right")
         def refresh():
             if not window.winfo_exists():
                 return
             busy = self.engine._reconnect_running
-            status.set("Поиск и подключение…" if busy else f"Подключено устройств: {len(self.engine.connected_devices)}")
+            status.set("Searching and connecting…" if busy else f"Devices connected: {len(self.engine.connected_devices)}")
             button.configure(state="disabled" if busy else "normal")
             log.configure(state="normal")
             log.delete("1.0", "end")
@@ -865,8 +882,8 @@ class DGMainWindow(tk.Tk):
 
         options = {
             "parent": self,
-            "title": "Выберите модуль сессии",
-            "filetypes": (("Python-модуль", "*.py"), ("Все файлы", "*.*")),
+            "title": "Select session module",
+            "filetypes": (("Python module", "*.py"), ("All files", "*.*")),
         }
         if initial_dir.is_dir():
             options["initialdir"] = str(initial_dir)
@@ -890,9 +907,9 @@ class DGMainWindow(tk.Tk):
         if not path:
             chosen = filedialog.askopenfilename(
                 parent=self,
-                title="Открыть модуль в редакторе",
+                title="Open module in editor",
                 initialdir=str(project_root() / "user_logic"),
-                filetypes=(("Python-модуль", "*.py"), ("Все файлы", "*.*")),
+                filetypes=(("Python module", "*.py"), ("All files", "*.*")),
             )
             if not chosen:
                 return
@@ -911,7 +928,7 @@ class DGMainWindow(tk.Tk):
 
     def _refresh_module_status(self) -> None:
         name = self.engine.module_name
-        self.module_status_var.set(f"модуль: {name}" if name else "модуль: —")
+        self.module_status_var.set(f"module: {name}" if name else "module: —")
 
     # ---------------------------------------------------------------- listeners
     def _start_polling(self) -> None:

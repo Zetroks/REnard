@@ -1,0 +1,72 @@
+name: Build REnard
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller pywin32-ctypes
+
+      - name: Smoke tests
+        run: |
+          python tools/smoke_pawprints.py
+          python tools/smoke_engine.py
+          python tools/smoke_panel.py
+          python tools/smoke_coyote_ui.py
+          python tools/smoke_module.py
+          python tools/smoke_module_ui.py
+          python tools/smoke_waveform.py
+          python tools/smoke_frame.py
+          python tools/smoke_sandbox.py
+          python tools/smoke_simulator.py
+          python tools/smoke_log.py
+          python tools/smoke_editor.py
+          python tools/smoke_state.py
+
+      - name: Build exe (onedir, windowed, icon)
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed `
+            --name estim --paths _vendor `
+            --icon assets/icon.ico --add-data "assets;assets" `
+            --distpath dist --workpath build main.py
+
+      - name: Assemble data folders
+        run: |
+          Copy-Item -Recurse -Force waves       dist/estim/waves
+          Copy-Item -Recurse -Force user_logic  dist/estim/user_logic
+          Copy-Item -Recurse -Force docs        dist/estim/docs
+          Copy-Item -Recurse -Force assets      dist/estim/assets
+          Copy-Item -Force README.md, LICENSE, requirements.txt dist/estim/
+          Compress-Archive -Path dist/estim/* -DestinationPath dist/REnard-win64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: REnard-win64
+          path: dist/REnard-win64.zip
+          retention-days: 30
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/REnard-win64.zip
+          generate_release_notes: true

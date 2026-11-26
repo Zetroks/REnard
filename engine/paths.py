@@ -17,3 +17,9 @@ def project_root() -> Path:
 
 
 ROOT = project_root()
+
+
+def resource_path(relative: str) -> Path:
+    """Путь к ресурсу (иконка и т.п.): в exe — из распакованного бандла PyInstaller."""
+    base = Path(getattr(sys, "_MEIPASS", ROOT))
+    return base / relative

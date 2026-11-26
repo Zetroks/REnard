@@ -124,7 +124,7 @@ def main() -> int:
         block = window._paw_blocks["pawprint-1"]
         window._toggle_button("pawprint-1")
         check("кнопка нажата", engine.get_pawprint("pawprint-1").button_pressed is True)
-        check("подпись кнопки", "нажата" in block["button"].cget("text"), block["button"].cget("text"))
+        check("подпись кнопки", "pressed" in block["button"].cget("text"), block["button"].cget("text"))
 
         window._set_color("pawprint-1", 3)
         check("цвет выставлен", engine.get_pawprint("pawprint-1").color == 3)

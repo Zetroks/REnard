@@ -199,7 +199,7 @@ def main() -> int:
         editor._refresh_lock()
         check("править нельзя", editor._can_edit() is False)
         check("кнопка сохранения заблокирована", str(editor.save_button.cget("state")) == "disabled")
-        check("предупреждение показано", "Остановите" in editor.banner_var.get(), editor.banner_var.get())
+        check("предупреждение показано", "Stop" in editor.banner_var.get(), editor.banner_var.get())
 
         print("6) Сохранение")
         engine.started = False

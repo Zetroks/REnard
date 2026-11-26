@@ -130,7 +130,7 @@ def main() -> int:
         print("3) Панель без Coyote")
         engine = FakeEngine(coyote=None)
         panel = CoyotePanel(ttk.Frame(root), engine)
-        check("статус «не подключён»", panel.status_var.get() == "не подключён", panel.status_var.get())
+        check("статус «не подключён»", panel.status_var.get() == "not connected", panel.status_var.get())
         check("интенсивность A = 000", panel.strength_a.display.cget("text") == "000")
         check("battery прочерк", "—" in panel.battery_var.get(), panel.battery_var.get())
 
@@ -225,11 +225,11 @@ def main() -> int:
         engine.coyote.intensity_b = 0
         engine.coyote.pulse_seq = 7
         panel.refresh_scopes()
-        check("видно «уровень 0»", "уровень 0" in panel.status_var.get(), panel.status_var.get())
+        check("видно «уровень 0»", "level 0" in panel.status_var.get(), panel.status_var.get())
         engine.coyote.intensity_a = 30
         engine.coyote.pulse_seq = 8
         panel.refresh_scopes()
-        check("исчезает при уровне > 0", "уровень 0" not in panel.status_var.get(), panel.status_var.get())
+        check("исчезает при уровне > 0", "level 0" not in panel.status_var.get(), panel.status_var.get())
         print("12) Pulse test: частота 1…255 и подсветка вне спецификации")
         freq = panel.pulse_freq[0]
         check("минимум 1", freq.minimum == 1, str(freq.minimum))

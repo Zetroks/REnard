@@ -140,7 +140,7 @@ class CodeEditor(tk.Toplevel):
         self._signature: tk.Toplevel | None = None
         self._signature_var = tk.StringVar(master=self, value="")
 
-        self.title("Редактор модуля")
+        self.title("Module editor")
         self.geometry("1000x680")
         self.minsize(700, 420)
         self.configure(bg=BG)
@@ -160,11 +160,11 @@ class CodeEditor(tk.Toplevel):
         if self.path is not None:
             self.load_file()
         self._refresh_lock()
-        self._update_status("готов")
+        self._update_status("ready")
         if not PYGMENTS:
-            self._update_status("подсветка отключена: не найден pygments")
+            self._update_status("highlighting disabled: pygments not found")
         if not JEDI:
-            self._update_status("дополнение отключено: не найден jedi")
+            self._update_status("autocomplete disabled: jedi not found")
 
     def _on_escape(self, _event=None):
         self._hide_popup()
@@ -175,11 +175,11 @@ class CodeEditor(tk.Toplevel):
     def _build_toolbar(self) -> None:
         bar = ttk.Frame(self, padding=(8, 6))
         bar.pack(fill="x")
-        ttk.Button(bar, text="Открыть…", command=self._on_open).pack(side="left")
-        self.save_button = ttk.Button(bar, text="Сохранить", command=self._on_save)
+        ttk.Button(bar, text="Open…", command=self._on_open).pack(side="left")
+        self.save_button = ttk.Button(bar, text="Save", command=self._on_save)
         self.save_button.pack(side="left", padx=(6, 0))
         self.signature_button = ttk.Button(
-            bar, text="Сигнатура (F2)", command=self._force_signature
+            bar, text="Signature (F2)", command=self._force_signature
         )
         self.signature_button.pack(side="left", padx=(6, 0))
         self.path_var = tk.StringVar(value=str(self.path) if self.path else "—")
@@ -262,7 +262,7 @@ class CodeEditor(tk.Toplevel):
         try:
             content = Path(self.path).read_text(encoding="utf-8")
         except OSError as error:
-            messagebox.showerror("Редактор", f"Не удалось открыть файл:\n{error}", parent=self)
+            messagebox.showerror("Editor", f"Could not open file:\n{error}", parent=self)
             return
         self.text.delete("1.0", "end")
         self.text.insert("1.0", content)
@@ -276,26 +276,26 @@ class CodeEditor(tk.Toplevel):
     def _on_open(self) -> None:
         path = filedialog.askopenfilename(
             parent=self,
-            title="Открыть модуль",
+            title="Open module",
             initialdir=str(self.path.parent) if self.path else None,
-            filetypes=(("Python-модуль", "*.py"), ("Все файлы", "*.*")),
+            filetypes=(("Python module", "*.py"), ("All files", "*.*")),
         )
         if not path:
             return
         self.path = Path(path)
         self.load_file()
-        self._update_status("открыт")
+        self._update_status("opened")
 
     def _on_save(self, _event=None):
         if not self._can_edit():
-            self._update_status("сессия запущена — остановите её перед сохранением")
+            self._update_status("session is running — stop it before saving")
             return "break"
         if self.path is None:
             path = filedialog.asksaveasfilename(
                 parent=self,
-                title="Сохранить модуль как",
+                title="Save module as",
                 defaultextension=".py",
-                filetypes=(("Python-модуль", "*.py"),),
+                filetypes=(("Python module", "*.py"),),
             )
             if not path:
                 return "break"
@@ -306,15 +306,15 @@ class CodeEditor(tk.Toplevel):
         try:
             self._write_file(Path(self.path), content)
         except PermissionError:
-            self._update_status("нет прав на запись — предлагаю сохранить копию")
+            self._update_status("no write permission — saving a copy instead")
             self._save_copy(content)
             return "break"
         except OSError as error:
-            messagebox.showerror("Редактор", f"Не удалось сохранить:\n{error}", parent=self)
+            messagebox.showerror("Editor", f"Could not save:\n{error}", parent=self)
             return "break"
         self.dirty = False
         self.text.edit_modified(False)
-        self._update_status(f"сохранено: {self.path.name}")
+        self._update_status(f"saved: {self.path.name}")
         return "break"
 
     def _write_file(self, path: Path, content: str) -> None:
@@ -323,19 +323,19 @@ class CodeEditor(tk.Toplevel):
     def _save_copy(self, content: str) -> None:
         """Запасной путь: прав на исходный файл нет — предлагаем сохранить рядом/в профиль."""
         messagebox.showwarning(
-            "Редактор",
-            f"Нет прав на запись в файл:\n{self.path}\n\n"
-            "Такое бывает, если программа запущена из ограниченной среды.\n"
-            "Можно сохранить копию в другое место.",
+            "Editor",
+            f"No write permission for file:\n{self.path}\n\n"
+            "This can happen when the program runs in a restricted environment.\n"
+            "You can save a copy somewhere else.",
             parent=self,
         )
         target = filedialog.asksaveasfilename(
             parent=self,
-            title="Сохранить копию модуля",
+            title="Save module copy",
             initialdir=str(Path.home()),
             initialfile=(self.path.name if self.path else "module.py"),
             defaultextension=".py",
-            filetypes=(("Python-модуль", "*.py"), ("Все файлы", "*.*")),
+            filetypes=(("Python module", "*.py"), ("All files", "*.*")),
         )
         if not target:
             return
@@ -344,11 +344,11 @@ class CodeEditor(tk.Toplevel):
         try:
             self._write_file(self.path, content)
         except OSError as error:
-            messagebox.showerror("Редактор", f"Не удалось сохранить:\n{error}", parent=self)
+            messagebox.showerror("Editor", f"Could not save:\n{error}", parent=self)
             return
         self.dirty = False
         self.text.edit_modified(False)
-        self._update_status(f"сохранено как: {self.path.name}")
+        self._update_status(f"saved as: {self.path.name}")
 
     # --------------------------------------------------------------- блокировка
     def _is_active_module(self) -> bool:
@@ -364,7 +364,7 @@ class CodeEditor(tk.Toplevel):
         locked = not self._can_edit()
         self.save_button.configure(state="disabled" if locked else "normal")
         if locked:
-            self.banner_var.set("Сессия запущена: правка и сохранение закрыты. Остановите её (Stop).")
+            self.banner_var.set("Session is running: editing and saving are locked. Stop it first.")
         else:
             self.banner_var.set("")
 
@@ -676,14 +676,14 @@ class CodeEditor(tk.Toplevel):
 
     def _on_complete(self, _event=None):
         if not self._can_edit():
-            self._update_status("сессия запущена — правка закрыта")
+            self._update_status("session is running — editing locked")
             return "break"
         line = int(self.text.index("insert").split(".")[0])
         column = int(self.text.index("insert").split(".")[1])
         source = self.text.get("1.0", "end-1c")
         names = self.completion_names(source, line, column)
         if not names:
-            self._update_status("подсказок нет")
+            self._update_status("no suggestions")
             return "break"
         self._show_popup(names)
         return "break"
@@ -761,9 +761,9 @@ class CodeEditor(tk.Toplevel):
 
     # ----------------------------------------------------------------- статус
     def _update_status(self, message: str) -> None:
-        suffix = " • не сохранено" if self.dirty else ""
+        suffix = " • unsaved" if self.dirty else ""
         self.status_var.set(message + suffix)
 
     def _update_position(self) -> None:
         line, column = self.text.index("insert").split(".")
-        self.pos_var.set(f"стр {line}, колб {int(column) + 1}")
+        self.pos_var.set(f"ln {line}, col {int(column) + 1}")
