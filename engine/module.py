@@ -132,9 +132,10 @@ class ModuleApp:
 
     def frequency_color(self, freq: int) -> str:
         """Цвет для частоты (10 — красный, 240 — зелёный): для своей графики в окне."""
-        from ui.main_window import frequency_color
+        with sandbox.trusted():
+            from ui.main_window import frequency_color
 
-        return frequency_color(int(freq))
+            return frequency_color(int(freq))
 
     def reset_trigger(self, key: str) -> None:
         """Сбросить параметр триггера PawPrint (команда 0x5F).
@@ -204,9 +205,12 @@ class ModuleApp:
     # -------------------------------------------------------------- окно модуля
     def window(self, title: str = "Модуль", size: tuple[int, int] = (360, 360)):
         """Отдельное окно модуля. Создавать в `init` (это Tk-поток)."""
-        from ui.module_ui import ModuleWindow
+        # Импорт виджетов — код приложения, а не модуля: выполняем вне песочницы,
+        # иначе аудит-хук запретит импорт ui.module_ui.
+        with sandbox.trusted():
+            from ui.module_ui import ModuleWindow
 
-        window = ModuleWindow(self._engine, title=title, size=size)
+            window = ModuleWindow(self._engine, title=title, size=size)
         self.windows.append(window)
         return window
 

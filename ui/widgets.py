@@ -31,6 +31,57 @@ class LogView(ttk.Frame):
         self.text.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+        # Копирование лога: правый клик и Ctrl+C / Ctrl+A.
+        self._menu = tk.Menu(self, tearoff=0)
+        self._menu.add_command(label="Copy selection", command=self.copy_selection)
+        self._menu.add_command(label="Copy all", command=self.copy_all)
+        self._menu.add_separator()
+        self._menu.add_command(label="Clear", command=self.clear)
+        self.text.bind("<Button-3>", self._show_menu)
+        self.text.bind("<Control-c>", self._on_copy_event)
+        self.text.bind("<Control-C>", self._on_copy_event)
+        self.text.bind("<Control-a>", self._on_select_all)
+        self.text.bind("<Control-A>", self._on_select_all)
+
+    # ------------------------------------------------------------- копирование
+    def selected_text(self) -> str:
+        try:
+            return self.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return ""
+
+    def copy_selection(self) -> str:
+        text = self.selected_text()
+        if text:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        return text
+
+    def copy_all(self) -> str:
+        text = self.text.get("1.0", "end-1c")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        return text
+
+    def clear(self) -> None:
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
+
+    def _on_copy_event(self, _event=None):
+        self.copy_selection()
+        return "break"
+
+    def _on_select_all(self, _event=None):
+        self.text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def _show_menu(self, event) -> None:
+        try:
+            self._menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._menu.grab_release()
+
     def set_lines(self, lines: list[str]) -> None:
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
