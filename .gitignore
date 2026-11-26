@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller: промежуточные файлы и готовые сборки
+build/
+dist/
+
+# Кэш редактора (Jedi)
+.jedi_cache/
+
+# Локальное состояние устройств: адреса и soft limits
+device_state.json
+*.log
+
+# Временные файлы и отладочные скрипты
+.tmp*
+_probe.py
+
+# Локальные копии зависимостей (ставятся из requirements.txt)
+_vendor/
+
+# PyInstaller spec-файлы
+*.spec

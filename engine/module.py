@@ -1,0 +1,324 @@
+"""Скриптовые модули: класс, который приложение поллит через tick.
+
+Модуль никогда не пишет в BLE напрямую — он получает `app` и трогает устройства
+через него. Все колбэки вызываются в Tk-потоке: tick — по таймеру, события —
+из «насоса» очереди (см. engine.pump_module_events).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import sandbox
+from .paths import project_root
+from .waveform import Waveform
+
+
+class Module:
+    """Базовый класс модуля. Переопределяйте только нужное."""
+
+    def init(self, app: "ModuleApp") -> None:
+        """Один раз при загрузке. Здесь можно создать окно."""
+
+    def tick(self, app: "ModuleApp", dt_ms: float) -> None:
+        """~20 раз в секунду. Быстро: без sleep, IO и сети."""
+
+    def on_button(self, app: "ModuleApp", key: str, pressed: bool) -> None:
+        """Нажатие/отпускание кнопки PawPrint (только на переходах)."""
+
+    def on_frame(self, app: "ModuleApp", key: str, frame: Any) -> None:
+        """Каждый D0-кадр (~100 мс): цвет, ускорение, углы, напряжение."""
+
+    def on_event(self, app: "ModuleApp", key: str, event: Any) -> None:
+        """События 0x5A/0x5B/0x5C (activate / deactivate / param_change)."""
+
+    def on_wheel(self, app: "ModuleApp", a: int, b: int) -> None:
+        """Физическое колесо Coyote (B1 с seq = 0)."""
+
+    def on_intensity(self, app: "ModuleApp", a: int, b: int) -> None:
+        """Любое изменение фактической интенсивности из B1."""
+
+    def shutdown(self, app: "ModuleApp") -> None:
+        """Остановка: закрыть окна, погасить свет, освободить ресурсы."""
+
+
+class ModuleApp:
+    """То, что видит модуль. Прямого доступа к BLE-клиенту нет."""
+
+    def __init__(self, engine) -> None:
+        self._engine = engine
+        self.windows: list = []
+        self._timers: dict[int, object] = {}
+        self._next_timer = 1
+        self._closed = False
+
+    # ------------------------------------------------------------ устройства
+    def pawprint(self, key: str):
+        return self._engine.get_pawprint(key)
+
+    def pawprints(self) -> list[str]:
+        return sorted(self._engine.pawprints)
+
+    @property
+    def coyote(self):
+        return self._engine.coyote
+
+    # ---------------------------------------------------------------- сервис
+    def log(self, message: str) -> None:
+        self._engine.log(f"[module] {message}")
+
+    # ----------------------------------------------------------------- волны
+    def play_ambient(self, source=None, channel: str = "A", loop: bool = True) -> None:
+        """Постоянная волна канала (путь .json или Waveform). `source=None` — снять."""
+        coyote = self._engine.coyote
+        if coyote is not None:
+            coyote.play_ambient(_as_waveform(source), channel, loop)
+
+    def play_temp(
+        self, source=None, channel: str = "A", intensity_delta: int = 0
+    ) -> None:
+        """Временная волна: один раз, потом возвращается ambient.
+
+        `intensity_delta` — на сколько изменить интенсивность канала на время волны.
+        `source=None` — снять временную волну (и вернуть интенсивность).
+        """
+        coyote = self._engine.coyote
+        if coyote is not None:
+            coyote.play_temp(_as_waveform(source), channel, intensity_delta)
+
+    def is_ambient_playing(self, channel: str = "A") -> bool:
+        coyote = self._engine.coyote
+        return bool(coyote is not None and coyote.is_ambient_playing(channel))
+
+    def is_temp_playing(self, channel: str = "A") -> bool:
+        coyote = self._engine.coyote
+        return bool(coyote is not None and coyote.is_temp_playing(channel))
+
+    def stop_pulses(self) -> None:
+        coyote = self._engine.coyote
+        if coyote is not None:
+            coyote.stop_pulses()
+
+    # ----------------------------------------------------------- живые кадры
+    def append_waveform(self, freqs, ints, channel: str = "A") -> bool:
+        """Добавить кадр (4 частоты + 4 интенсивности) в живую очередь канала.
+
+        Кадр = одно окно 100 мс. Цикл B0 забирает по кадру; когда очередь пуста,
+        играет ambient (если задан), иначе тишина.
+
+        Возвращает False, если Coyote не подключён — кадр никуда не попал.
+        """
+        coyote = self._engine.coyote
+        if coyote is None:
+            return False
+        coyote.append_waveform(freqs, ints, channel)
+        return True
+
+    def append_waveforms(self, frames, channel: str = "A") -> bool:
+        """Добавить несколько кадров: [(freqs, ints), ...]. False — нет устройства."""
+        coyote = self._engine.coyote
+        if coyote is None:
+            return False
+        coyote.append_waveforms(frames, channel)
+        return True
+
+    def pending_frames(self, channel: str = "A") -> int:
+        """Сколько кадров ещё не проиграно (чтобы модуль сам держал темп)."""
+        coyote = self._engine.coyote
+        return coyote.pending_frames(channel) if coyote is not None else 0
+
+    def frequency_color(self, freq: int) -> str:
+        """Цвет для частоты (10 — красный, 240 — зелёный): для своей графики в окне."""
+        from ui.main_window import frequency_color
+
+        return frequency_color(int(freq))
+
+    def reset_trigger(self, key: str) -> None:
+        """Сбросить параметр триггера PawPrint (команда 0x5F).
+
+        Активные состояния не снимает — только обнуляет параметр, который накопили
+        триггеры (кнопка/ускорение/угол). Режим триггера не меняет.
+        """
+        device = self._engine.get_pawprint(key)
+        if device is not None:
+            device.reset_param()
+
+    def clear_waveform(self, channel: str = "A") -> None:
+        coyote = self._engine.coyote
+        if coyote is not None:
+            coyote.clear_waveform(channel)
+
+    # -------------------------------------------------------------- таймеры
+    def after(self, delay_ms: int, callback: Callable[[], None]) -> int:
+        """Однократный вызов через задержку. Возвращает id таймера."""
+        return self._schedule_timer(delay_ms, callback, repeat=False)
+
+    def every(self, interval_ms: int, callback: Callable[[], None]) -> int:
+        """Повторяющийся вызов каждые interval_ms."""
+        return self._schedule_timer(interval_ms, callback, repeat=True)
+
+    def cancel(self, timer_id: int) -> None:
+        future = self._timers.pop(timer_id, None)
+        if future is not None:
+            try:
+                future.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def cancel_timers(self) -> None:
+        """Снять все таймеры модуля (вызывается при остановке сессии)."""
+        self._closed = True
+        for timer_id in list(self._timers):
+            self.cancel(timer_id)
+        self._timers.clear()
+
+    def _schedule_timer(self, delay_ms: int, callback, repeat: bool) -> int:
+        if self._closed:
+            return 0
+        loop = getattr(self._engine, "_loop", None)
+        if loop is None:
+            return 0
+        timer_id = self._next_timer
+        self._next_timer += 1
+        future = asyncio.run_coroutine_threadsafe(
+            self._timer_loop(delay_ms, callback, repeat), loop
+        )
+        self._timers[timer_id] = future
+        return timer_id
+
+    async def _timer_loop(self, delay_ms: int, callback, repeat: bool) -> None:
+        delay = max(0.0, delay_ms / 1000.0)
+        while not self._closed:
+            await asyncio.sleep(delay)
+            if self._closed:
+                return
+            post = getattr(self._engine, "post_module_event", None)
+            if post is not None:
+                post(("timer", self, callback))
+            if not repeat:
+                return
+
+    # -------------------------------------------------------------- окно модуля
+    def window(self, title: str = "Модуль", size: tuple[int, int] = (360, 360)):
+        """Отдельное окно модуля. Создавать в `init` (это Tk-поток)."""
+        from ui.module_ui import ModuleWindow
+
+        window = ModuleWindow(self._engine, title=title, size=size)
+        self.windows.append(window)
+        return window
+
+    def close_windows(self) -> None:
+        for window in list(self.windows):
+            try:
+                window.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.windows.clear()
+
+
+ROOT = project_root()
+
+
+def _as_waveform(source) -> Optional[Waveform]:
+    """Принимаем путь (относительно корня проекта) или готовую Waveform."""
+    if source is None:
+        return None
+    if isinstance(source, Waveform):
+        return source
+    path = Path(source)
+    if not path.is_absolute():
+        path = ROOT / path
+    return Waveform.load(path)
+
+
+class ModuleHost:
+    """Загружает файл модуля, держит его состояние и раздаёт события."""
+
+    MAX_ERRORS = 10
+
+    def __init__(self, engine, path: str) -> None:
+        self.engine = engine
+        self.path = path
+        self.app = ModuleApp(engine)
+        self.module: Optional[Module] = None
+        self.errors = 0
+        self.disabled = False
+        self._buttons: dict[str, bool] = {}
+
+    # ------------------------------------------------------------- lifecycle
+    def start(self) -> None:
+        module = self._load()
+        self.module = module
+        self._call(module.init, self.app)
+
+    def stop(self) -> None:
+        module = self.module
+        self.module = None
+        if module is not None:
+            self._call(module.shutdown, self.app)
+        self.app.cancel_timers()
+        self.app.close_windows()
+
+    def tick(self, dt_ms: float) -> None:
+        module = self.module
+        if module is not None and not self.disabled:
+            self._call(module.tick, self.app, dt_ms)
+
+    # --------------------------------------------------------------- события
+    def dispatch(self, event: tuple) -> None:
+        module = self.module
+        if module is None or self.disabled:
+            return
+
+        kind = event[0]
+        if kind == "frame":
+            _, key, frame = event
+            self._call(module.on_frame, self.app, key, frame)
+            pressed = bool(frame.button_pressed)
+            if self._buttons.get(key) != pressed:
+                self._buttons[key] = pressed
+                self._call(module.on_button, self.app, key, pressed)
+        elif kind == "event":
+            _, key, device_event = event
+            self._call(module.on_event, self.app, key, device_event)
+        elif kind == "wheel":
+            _, a, b = event
+            self._call(module.on_wheel, self.app, a, b)
+        elif kind == "intensity":
+            _, a, b = event
+            self._call(module.on_intensity, self.app, a, b)
+        elif kind == "timer":
+            _, app, callback = event
+            if app is self.app:
+                self._call(callback)
+
+    # ---------------------------------------------------------------- загрузка
+    def _load(self) -> Module:
+        path = Path(self.path)
+        if not path.is_file():
+            raise FileNotFoundError(f"модуль не найден: {path}")
+        source = path.read_text(encoding="utf-8")
+        try:
+            namespace = sandbox.build_namespace(path, source)
+        except sandbox.SandboxError as error:
+            self.engine.log(f"[module] песочница: {error}")
+            raise
+        return sandbox.find_module(namespace, path)
+
+    # ---------------------------------------------------------------- ошибки
+    def _call(self, func, *args) -> None:
+        if self.disabled:
+            return
+        try:
+            with sandbox.active():
+                func(*args)
+        except Exception as error:  # noqa: BLE001 - модуль не должен ронять приложение
+            self.errors += 1
+            name = getattr(func, "__name__", repr(func))
+            self.engine.log(f"[module] ошибка в {name}: {error!r} (всего {self.errors})")
+            if self.errors >= self.MAX_ERRORS:
+                self.disabled = True
+                self.engine.log("[module] слишком много ошибок, модуль отключён")
