@@ -84,7 +84,7 @@ def main() -> int:
     check("переключился на фолбэк", blocked.state_path == fallback, str(blocked.state_path))
     check("файл фолбэка создан", fallback.exists())
     check("данные записаны", json.loads(fallback.read_text(encoding="utf-8")) == {"fallback": True})
-    check("в логах есть сообщение", any("сохраняю в" in line for line in blocked.logs), str(blocked.logs[-3:]))
+    check("в логах есть сообщение", any("saving to" in line for line in blocked.logs), str(blocked.logs[-3:]))
     check("нет сообщения об ошибке", not any("persist_devices failed" in line for line in blocked.logs))
 
     print("4) Soft limit сохраняется в файл")

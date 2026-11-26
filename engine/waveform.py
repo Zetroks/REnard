@@ -56,7 +56,7 @@ class Waveform:
         self.loop = loop
         self.extended = extended
         if not self.frames:
-            raise ValueError("волна без кадров")
+            raise ValueError("waveform has no frames")
 
     def __len__(self) -> int:
         return len(self.frames)
@@ -77,10 +77,10 @@ class Waveform:
             freqs = tuple(clean_freq(v, minimum, maximum) for v in raw.get("freq") or [])
             ints = tuple(clean_int(v) for v in raw.get("int") or [])
             if len(freqs) != 4 or len(ints) != 4:
-                raise ValueError(f"{file.name}: в кадре должно быть по 4 значения")
+                raise ValueError(f"{file.name}: each frame must have 4 values")
             frames.append(WaveFrame(freqs, ints))  # type: ignore[arg-type]
         if not frames:
-            raise ValueError(f"{file.name}: нет кадров")
+            raise ValueError(f"{file.name}: no frames")
         return cls(
             str(data.get("name") or file.stem),
             frames,

@@ -13,7 +13,7 @@ try:  # DG-LAB BLE SDK: https://pypi.org/project/DGLAB-controller-python/
     from dg_lab_devices import PawPrints
 except ImportError as error:  # pragma: no cover - подсказка при отсутствии зависимости
     raise ImportError(
-        "Не найден пакет dg_lab_devices. Установите его: "
+        "dg_lab_devices package not found. Install it: "
         "pip install DGLAB-controller-python"
     ) from error
 

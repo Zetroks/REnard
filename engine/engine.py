@@ -57,6 +57,9 @@ class Engine:
         }
         self._reconnect_running = False
 
+        # Pairing hint: logged once per app run, on the first empty scan.
+        self._pairing_hint_shown = False
+
         # Симулятор: виртуальные устройства вместо железа.
         self.simulator_active = False
         self.sim_coyote = None
@@ -90,6 +93,16 @@ class Engine:
     def log(self, message: str) -> None:
         self.logs.append(message)
         print(message)
+
+    def _log_pairing_hint(self) -> None:
+        """Emit the pairing hint once per app run (first scan with no devices)."""
+        if self._pairing_hint_shown:
+            return
+        self._pairing_hint_shown = True
+        self.log(
+            "pairing hint: hold the PawPrint button until its shoulder lights blink "
+            "white/blue; hold both Coyote wheels down at the same time to enter pairing"
+        )
 
     # ----------------------------------------------------------------- watches
     def watch(self, name: str, getter: Callable[[], Any]) -> None:
@@ -197,7 +210,7 @@ class Engine:
             except (OSError, ValueError):
                 continue
             if path != self.state_path:
-                self.log(f"state: использую {path}")
+                self.log(f"state: using {path}")
                 self.state_path = path
             return data if isinstance(data, dict) else {}
         return {}
@@ -216,7 +229,7 @@ class Engine:
                 errors.append(f"{path}: {error}")
                 continue
             if path != self.state_path:
-                self.log(f"state: сохраняю в {path}")
+                self.log(f"state: saving to {path}")
                 self.state_path = path
             return
         self.log("persist_devices failed: " + "; ".join(errors))
@@ -301,7 +314,7 @@ class Engine:
     def start_connect(self) -> None:
         """Кнопка «Подключить»: скан и подключение всего, что найдено."""
         if self.simulator_active:
-            self.log("simulator: включён, скан BLE пропущен")
+            self.log("simulator: enabled, BLE scan skipped")
             return
         self._start_scan("")
 
@@ -359,9 +372,10 @@ class Engine:
 
         if not by_name.get(COYOTE_NAME) and not by_name.get(PAWPRINT_NAME):
             self.log(
-                f"{prefix}NOTE: Coyote/PawPrint не найдены. PawPrint переводится в режим "
-                f"поиска удержанием кнопки (плечевые огни мигают белым/синим)."
+                f"{prefix}NOTE: no Coyote/PawPrint found. Put the PawPrint into pairing "
+                f"mode by holding its button (shoulder lights blink white/blue)."
             )
+            self._log_pairing_hint()
 
     def _saved_address(self, kind: str) -> set[str]:
         return {d.address for d in self._saved_devices if d.kind == kind and d.address}
@@ -470,7 +484,7 @@ class Engine:
             try:
                 self.disable_simulator()
             except Exception as error:  # noqa: BLE001
-                self.log(f"simulator: не удалось выключить — {error}")
+                self.log(f"simulator: disable failed: {error}")
         self.log("engine stopped")
         self.notify_state()
 
@@ -509,7 +523,7 @@ class Engine:
             device.on_event(lambda event, k=key: self._events.put(("event", k, event)))
 
         self.simulator_active = True
-        self.log(f"simulator: включён (Coyote + {pawprints} PawPrint)")
+        self.log(f"simulator: enabled (Coyote + {pawprints} PawPrint)")
         self.notify_state()
 
     def disable_simulator(self) -> None:
@@ -524,7 +538,7 @@ class Engine:
         self.sim_pawprints.clear()
         self.coyote = None
         self.simulator_active = False
-        self.log("simulator: выключен")
+        self.log("simulator: disabled")
         self.notify_state()
 
     # ------------------------------------------------------- user module
@@ -571,7 +585,7 @@ class Engine:
         dt_ms = (now - self._last_tick) * 1000.0
         self._last_tick = now
         if dt_ms > 500.0:
-            self.log(f"module: тик занял ~{dt_ms:.0f} мс — похоже, модуль блокирует UI")
+            self.log(f"module: tick took ~{dt_ms:.0f} ms — the module may be blocking the UI")
         host.tick(dt_ms)
 
     def pump_module_events(self) -> None:

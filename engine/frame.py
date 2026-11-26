@@ -30,8 +30,8 @@ FRAME_S = SLOTS * SLOT_S
 def _require_numpy() -> None:
     if np is None:
         raise RuntimeError(
-            "для engine.frame нужен numpy: python -m pip install numpy "
-            "(или положите пакет в _vendor)"
+            "engine.frame requires numpy: python -m pip install numpy "
+            "(or put the package into _vendor)"
         )
 
 

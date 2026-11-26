@@ -194,19 +194,19 @@ def _audit(event: str, args) -> None:
     if not _depth():
         return
     if event in DENY_EVENTS or event.startswith(DENY_EVENT_PREFIXES):
-        raise SandboxError(f"в песочнице запрещено: {event}")
+        raise SandboxError(f"forbidden in the sandbox: {event}")
     if event == "import":
         name = str(args[0]) if args else ""
         root = name.split(".")[0]
         if root in ALLOWED_IMPORTS or root in {"engine", "numpy"}:
             return
-        raise SandboxError(f"в песочнице запрещён импорт: {name}")
+        raise SandboxError(f"import forbidden in the sandbox: {name}")
     if event == "open":
         mode = ""
         if len(args) > 1 and isinstance(args[1], str):
             mode = args[1]
         if any(flag in mode for flag in ("w", "a", "x", "+")):
-            raise SandboxError("в песочнице запрещена запись в файлы")
+            raise SandboxError("file writes are forbidden in the sandbox")
 
 
 sys.addaudithook(_audit)
@@ -230,18 +230,18 @@ def _engine_proxy() -> types.ModuleType:
 
 def safe_import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002
     if level:
-        raise SandboxError("относительные импорты запрещены")
+        raise SandboxError("relative imports are forbidden")
     root = name.split(".")[0]
     if name == "engine" or name.startswith("engine."):
         if name != "engine":
-            raise SandboxError("подмодули engine запрещены")
+            raise SandboxError("engine submodules are forbidden")
         return _engine_proxy()
     if root == "numpy":
         if name == "numpy":
             return _import(name)
-        raise SandboxError(f"подмодули numpy запрещены: {name}")
+        raise SandboxError(f"numpy submodules are forbidden: {name}")
     if root not in ALLOWED_IMPORTS:
-        raise SandboxError(f"импорт {name!r} запрещён в песочнице")
+        raise SandboxError(f"import of {name!r} is forbidden in the sandbox")
     return _import(name)
 
 
@@ -283,34 +283,34 @@ class _Checker(ast.NodeVisitor):
             if alias.name == "engine" or alias.name.startswith("engine."):
                 self._problem(
                     node,
-                    "engine не импортируют: имена Module, Frame, LedColor уже доступны",
+                    "do not import engine: names Module, Frame, LedColor are already available",
                 )
             elif alias.name.split(".")[0] not in ALLOWED_IMPORTS:
-                self._problem(node, f"импорт {alias.name!r} запрещён")
+                self._problem(node, f"import of {alias.name!r} is forbidden")
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node):
         if node.level:
-            self._problem(node, "относительные импорты запрещены")
+            self._problem(node, "relative imports are forbidden")
         elif node.module == "engine":
             for alias in node.names:
                 if alias.name not in ENGINE_EXPORTS:
                     self._problem(
                         node,
-                        f"из engine можно брать только {', '.join(ENGINE_EXPORTS)}",
+                        f"only {', '.join(ENGINE_EXPORTS)} can be imported from engine",
                     )
         elif (node.module or "").split(".")[0] not in ALLOWED_IMPORTS:
-            self._problem(node, f"импорт из {node.module!r} запрещён")
+            self._problem(node, f"import from {node.module!r} is forbidden")
         self.generic_visit(node)
 
     def visit_Attribute(self, node):
         if node.attr in FORBIDDEN_ATTRS:
-            self._problem(node, f"атрибут {node.attr!r} запрещён")
+            self._problem(node, f"attribute {node.attr!r} is forbidden")
         self.generic_visit(node)
 
     def visit_Name(self, node):
         if isinstance(node.ctx, ast.Load) and node.id in FORBIDDEN_NAMES:
-            self._problem(node, f"имя {node.id!r} запрещено")
+            self._problem(node, f"name {node.id!r} is forbidden")
         self.generic_visit(node)
 
     def visit_Call(self, node):
@@ -321,7 +321,7 @@ class _Checker(ast.NodeVisitor):
             and isinstance(func.value, ast.Name)
             and func.value.id in {"np", "numpy"}
         ):
-            self._problem(node, f"numpy.{func.attr} запрещён: работает с файлами")
+            self._problem(node, f"numpy.{func.attr} is forbidden: it works with files")
         self.generic_visit(node)
 
 
@@ -330,12 +330,12 @@ def check_source(source: str, filename: str) -> None:
     try:
         tree = ast.parse(source, filename=filename)
     except SyntaxError as error:
-        raise SandboxError(f"{filename}: синтаксическая ошибка: {error}") from error
+        raise SandboxError(f"{filename}: syntax error: {error}") from error
     checker = _Checker()
     checker.visit(tree)
     if checker.problems:
         line, message = checker.problems[0]
-        more = f" (и ещё {len(checker.problems) - 1})" if len(checker.problems) > 1 else ""
+        more = f" (and {len(checker.problems) - 1} more)" if len(checker.problems) > 1 else ""
         raise SandboxError(f"{Path(filename).name}:{line}: {message}{more}")
 
 
@@ -365,4 +365,4 @@ def find_module(namespace: dict, path: Path):
     instance = namespace.get("module")
     if isinstance(instance, Module):
         return instance
-    raise RuntimeError(f"{path.name}: не найден класс-наследник Module")
+    raise RuntimeError(f"{path.name}: no Module subclass found")

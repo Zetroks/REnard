@@ -79,7 +79,7 @@ class Tee:
     def fileno(self) -> int:
         stream = self._stream
         if stream is None:
-            raise OSError("нет файлового дескриптора: консоль отсутствует")
+            raise OSError("no file descriptor: console is not available")
         return stream.fileno()
 
 

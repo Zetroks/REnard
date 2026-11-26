@@ -299,12 +299,12 @@ class ModuleHost:
     def _load(self) -> Module:
         path = Path(self.path)
         if not path.is_file():
-            raise FileNotFoundError(f"модуль не найден: {path}")
+            raise FileNotFoundError(f"module not found: {path}")
         source = path.read_text(encoding="utf-8")
         try:
             namespace = sandbox.build_namespace(path, source)
         except sandbox.SandboxError as error:
-            self.engine.log(f"[module] песочница: {error}")
+            self.engine.log(f"[module] sandbox: {error}")
             raise
         return sandbox.find_module(namespace, path)
 
@@ -318,7 +318,7 @@ class ModuleHost:
         except Exception as error:  # noqa: BLE001 - модуль не должен ронять приложение
             self.errors += 1
             name = getattr(func, "__name__", repr(func))
-            self.engine.log(f"[module] ошибка в {name}: {error!r} (всего {self.errors})")
+            self.engine.log(f"[module] error in {name}: {error!r} (total {self.errors})")
             if self.errors >= self.MAX_ERRORS:
                 self.disabled = True
-                self.engine.log("[module] слишком много ошибок, модуль отключён")
+                self.engine.log("[module] too many errors, module disabled")
