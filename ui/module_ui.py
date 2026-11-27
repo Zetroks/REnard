@@ -774,6 +774,589 @@ class PawCalibrator(ttk.Frame):
         super().destroy()
 
 
+class HullCalibrator(ttk.Frame):
+    """Toggle-to-calibrate PawPrint positions with a 3D convex-hull distance.
+
+    The widget has exactly two calibration buttons at the top: "Calibrate pos 1"
+    and "Calibrate pos 2". Clicking one starts recording 3D angle points
+    ``(angle_x, angle_y, angle_z)`` for that position; the label becomes
+    "Stop pos N" and clicking it again stops the recording. Starting one
+    position stops and stores the other, so the two positions are mutually
+    exclusive.
+
+    Under the buttons every connected PawPrint gets a compact chip with its
+    indicator colour and an "include" checkbox. Only included devices are
+    recorded and only they participate in the distance.
+
+    Two dark canvases show an isometric projection of the clouds: while
+    recording the view of the active position draws live dots in the device
+    colour; after stopping it draws the wireframe of the 3D convex hull. The
+    two labels below the views show the aggregated signed distance.
+
+    Distance for one device and one position, against the hull ``H`` of the
+    downsampled cloud (outward unit normals ``n_i``, plane offsets ``d_i``)::
+
+        s_i   = n_i . q + d_i
+        value = max_i s_i                    if every s_i <= 0 (q inside)
+                min_{v in H.vertices} |q-v|  otherwise (q outside)
+
+    So inside the hull the value is negative (deeper is lower), outside it is
+    the positive distance to the nearest cloud/hull vertex.
+
+    Aggregation over included devices calibrated for that position: if any
+    value is positive, the total is the sum of only the positive values;
+    otherwise it is the sum of the negative values. With no calibrated device
+    (or no current frame) the distance is ``None`` and the label shows an en
+    dash.
+    """
+
+    REFRESH_MS = 500
+    UPDATE_MS = 50
+    AXES = ("x", "y", "z")
+    POSITIONS = ("pos1", "pos2")
+    VIEW_SIZE = 160
+    MAX_HULL_POINTS = 60
+    MAX_DRAW_POINTS = 400
+    INSIDE_TOL = 1e-6
+
+    def __init__(
+        self,
+        parent,
+        engine=None,
+        on_change: Optional[Callable[[], None]] = None,
+        caption: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.on_change = sandbox.guard(on_change)
+        self._alive = True
+        self._keys: list[str] = []
+        self._rows: dict[str, ttk.Frame] = {}
+        self._vars: dict[str, tk.BooleanVar] = {}
+        # key -> position -> raw cloud of (x, y, z) angle points
+        self._clouds: dict[str, dict[str, list[tuple[float, float, float]]]] = {}
+        # key -> position -> {"vertices", "facets", "triangles", "edges"}
+        self._hulls: dict[str, dict[str, dict]] = {}
+        self._recording: Optional[str] = None
+        self._rec_points: dict[str, list[tuple[float, float, float]]] = {}
+        self._empty_label: Optional[ttk.Label] = None
+
+        if caption:
+            ttk.Label(self, text=caption).pack(anchor="w")
+        self.toolbar = ttk.Frame(self)
+        self.toolbar.pack(fill="x", pady=(0, 4))
+        self.pos_buttons: dict[str, ttk.Button] = {}
+        for position in self.POSITIONS:
+            button = ttk.Button(
+                self.toolbar,
+                text=self._calibrate_text(position),
+                takefocus=False,
+                command=lambda p=position: self._start_calibration(p),
+            )
+            button.pack(side="left", padx=(0, 4))
+            self.pos_buttons[position] = button
+        self.rows = ttk.Frame(self)
+        self.rows.pack(fill="x")
+        self.views = ttk.Frame(self)
+        self.views.pack(fill="x", pady=(6, 0))
+        self.view_labels: dict[str, ttk.Label] = {}
+        self.view_canvases: dict[str, tk.Canvas] = {}
+        for position in self.POSITIONS:
+            column = ttk.Frame(self.views)
+            column.pack(side="left", padx=(0, 12))
+            label = ttk.Label(column, text=f"pos {position[-1]}")
+            label.pack(anchor="w")
+            canvas = tk.Canvas(
+                column,
+                width=self.VIEW_SIZE,
+                height=self.VIEW_SIZE,
+                bg=DARK["panel"],
+                highlightthickness=1,
+                highlightbackground=DARK["border"],
+                bd=0,
+            )
+            canvas.pack()
+            self.view_labels[position] = label
+            self.view_canvases[position] = canvas
+        self.pos1_label = ttk.Label(self, text=self._distance_text("pos1", None))
+        self.pos1_label.pack(anchor="w", pady=(6, 0))
+        self.pos2_label = ttk.Label(self, text=self._distance_text("pos2", None))
+        self.pos2_label.pack(anchor="w")
+
+        self._rebuild()
+        self._update_labels()
+        self._auto_refresh()
+        self._auto_update()
+
+    # ------------------------------------------------------------------ devices
+    def _pawprints(self) -> dict[str, object]:
+        if self.engine is None:
+            return {}
+        result = {}
+        for key in sorted(getattr(self.engine, "pawprints", {})):
+            device = self.engine.get_pawprint(key)
+            if device is not None and getattr(device, "connected", False):
+                result[key] = device
+        return result
+
+    def _included_value(self, key: str) -> bool:
+        variable = self._vars.get(key)
+        return bool(variable is not None and variable.get())
+
+    def included_keys(self) -> list[str]:
+        """Connected PawPrint keys whose "include" checkbox is ticked."""
+        return [key for key in self._keys if self._included_value(key)]
+
+    def set_included(self, key: str, included: bool = True) -> None:
+        """Check or uncheck a device programmatically (same as clicking the box)."""
+        variable = self._vars.get(key)
+        if variable is None:
+            return
+        variable.set(bool(included))
+        self._on_inclusion_changed()
+
+    # ------------------------------------------------------------------ layout
+    def refresh(self) -> None:
+        """Re-scan connected PawPrints, sample a recording and repaint the views."""
+        self._rebuild(force=True)
+        if self._recording is not None:
+            self._record_sample()
+        self._redraw_views()
+        self._update_labels()
+
+    def _rebuild(self, force: bool = False) -> None:
+        devices = self._pawprints()
+        keys = sorted(devices)
+        if not force and keys == self._keys:
+            return
+        for row in self._rows.values():
+            row.destroy()
+        self._rows.clear()
+        for key in list(self._vars):
+            if key not in devices:
+                self._vars.pop(key, None)
+        if self._empty_label is not None:
+            self._empty_label.destroy()
+            self._empty_label = None
+        self._keys = keys
+        for key in keys:
+            if key not in self._vars:
+                self._vars[key] = tk.BooleanVar(master=self, value=True)
+            self._make_row(key, devices[key])
+        if not keys:
+            self._empty_label = ttk.Label(
+                self.rows, text="none connected", foreground=DARK["muted"]
+            )
+            self._empty_label.pack(anchor="w")
+        self._redraw_views()
+        self._update_labels()
+
+    def _make_row(self, key: str, device) -> None:
+        row = ttk.Frame(self.rows)
+        row.pack(side="left", padx=(0, 10), pady=1)
+
+        color = int(getattr(device, "led_color", 1) or 1)
+        swatch = tk.Canvas(
+            row,
+            width=16,
+            height=16,
+            bg=DARK["panel"],
+            highlightthickness=1,
+            highlightbackground=DARK["border"],
+            bd=0,
+        )
+        swatch.create_rectangle(
+            1, 1, 15, 15, outline="", fill=PAWPRINT_COLORS.get(color, "#888888")
+        )
+        swatch.pack(side="left", padx=(0, 4))
+
+        include = ttk.Checkbutton(
+            row,
+            text="include",
+            variable=self._vars[key],
+            takefocus=False,
+            command=self._on_inclusion_changed,
+        )
+        include.pack(side="left")
+
+        self._rows[key] = row
+
+    # ------------------------------------------------------------- калибровка
+    def _angles_for(self, key: str) -> Optional[dict[str, float]]:
+        if self.engine is None:
+            return None
+        device = self.engine.get_pawprint(key)
+        if device is None or not getattr(device, "connected", False):
+            return None
+        return self._angles(device)
+
+    @classmethod
+    def _angles(cls, device) -> Optional[dict[str, float]]:
+        """Angles from ``device.raw_frame``; a plain angle_* device also works."""
+        frame = getattr(device, "raw_frame", None)
+        source = frame if frame is not None else device
+        values = {}
+        for axis in cls.AXES:
+            raw = getattr(source, f"angle_{axis}", None)
+            if raw is None:
+                return None
+            try:
+                values[axis] = float(raw)
+            except (TypeError, ValueError):
+                return None
+        return values
+
+    def _calibrate_text(self, position: str) -> str:
+        """Label for a position button: "Stop pos N" while it is recording."""
+        state = "Stop" if self._recording == position else "Calibrate"
+        return f"{state} pos {position[-1]}"
+
+    def _refresh_buttons(self) -> None:
+        for position, button in self.pos_buttons.items():
+            button.configure(text=self._calibrate_text(position))
+
+    def _start_calibration(self, position: str) -> None:
+        """Toggle recording for a position (the top button command).
+
+        Clicking the button of the position that is already recording stops it.
+        Clicking the other position first stops and stores the current
+        recording, then starts the new one (positions are mutually exclusive).
+        """
+        if position not in self.POSITIONS:
+            return
+        if self._recording == position:
+            self._stop_calibration()
+            return
+        if self._recording is not None:
+            self._stop_calibration()
+        self._recording = position
+        self._rec_points = {}
+        self._record_sample()
+        self._refresh_buttons()
+        self._redraw_views()
+        self._update_labels()
+
+    def _stop_calibration(self) -> None:
+        """Stop recording, replace the clouds with hulls and notify the module."""
+        position = self._recording
+        if position is None:
+            return
+        self._record_sample()
+        self._recording = None
+        self._refresh_buttons()
+        included = set(self.included_keys())
+        changed = False
+        for key, points in self._rec_points.items():
+            if key not in included or not points:
+                continue
+            cloud = list(points)
+            self._clouds.setdefault(key, {})[position] = cloud
+            self._hulls.setdefault(key, {})[position] = self._convex_hull(cloud)
+            changed = True
+        self._rec_points = {}
+        self._redraw_views()
+        self._update_labels()
+        if changed:
+            self._notify()
+
+    def _record_sample(self) -> None:
+        if self._recording is None:
+            return
+        for key in self.included_keys():
+            angles = self._angles_for(key)
+            if angles is None:
+                continue
+            point = (angles["x"], angles["y"], angles["z"])
+            self._rec_points.setdefault(key, []).append(point)
+
+    def ranges(self) -> dict[str, dict[str, list[tuple[float, float, float]]]]:
+        """Copy of the raw clouds: key -> {"pos1": [(x, y, z), ...], "pos2": [...]}."""
+        return {
+            key: {
+                position: [(float(x), float(y), float(z)) for x, y, z in points]
+                for position, points in positions.items()
+            }
+            for key, positions in self._clouds.items()
+        }
+
+    # --------------------------------------------------------------- дистанция
+    @classmethod
+    def _hull_distance(cls, point, hull: dict) -> Optional[float]:
+        """Signed distance from ``point`` to a hull built by ``_convex_hull``."""
+        vertices = hull.get("vertices") or []
+        if not vertices:
+            return None
+        qx, qy, qz = float(point[0]), float(point[1]), float(point[2])
+        facets = hull.get("facets") or []
+        if facets:
+            inside = True
+            nearest_plane: Optional[float] = None
+            for nx, ny, nz, offset in facets:
+                signed = nx * qx + ny * qy + nz * qz + offset
+                if signed > cls.INSIDE_TOL:
+                    inside = False
+                    break
+                if nearest_plane is None or signed > nearest_plane:
+                    nearest_plane = signed
+            if inside:
+                return min(0.0, float(nearest_plane or 0.0))
+        nearest: Optional[float] = None
+        for vx, vy, vz in vertices:
+            dx = qx - vx
+            dy = qy - vy
+            dz = qz - vz
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if nearest is None or distance < nearest:
+                nearest = distance
+        return float(nearest) if nearest is not None else None
+
+    def distance(self, position: str) -> Optional[float]:
+        """Aggregated distance for "pos1"/"pos2", or None when not calibrated."""
+        if position not in self.POSITIONS:
+            return None
+        values = []
+        for key in self.included_keys():
+            angles = self._angles_for(key)
+            hull = self._hulls.get(key, {}).get(position)
+            if angles is None or hull is None:
+                continue
+            point = (angles["x"], angles["y"], angles["z"])
+            value = self._hull_distance(point, hull)
+            if value is not None:
+                values.append(value)
+        if not values:
+            return None
+        positives = [value for value in values if value > 0]
+        if positives:
+            return sum(positives)
+        return sum(values)
+
+    def distances(self) -> dict[str, Optional[float]]:
+        return {position: self.distance(position) for position in self.POSITIONS}
+
+    @staticmethod
+    def _distance_text(position: str, value: Optional[float]) -> str:
+        number = "–" if value is None else f"{value:.1f}"
+        return f"pos {position[-1]} distance: {number}"
+
+    def _update_labels(self) -> None:
+        values = self.distances()
+        self.pos1_label.configure(text=self._distance_text("pos1", values["pos1"]))
+        self.pos2_label.configure(text=self._distance_text("pos2", values["pos2"]))
+
+    def _on_inclusion_changed(self) -> None:
+        self._redraw_views()
+        self._update_labels()
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    # ------------------------------------------------------------ отрисовка 3D
+    @staticmethod
+    def _canvas_size(canvas: tk.Canvas) -> tuple[int, int]:
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width <= 1:
+            width = int(float(canvas.cget("width")) or 160)
+        if height <= 1:
+            height = int(float(canvas.cget("height")) or 160)
+        return width, height
+
+    @staticmethod
+    def _project(point, width: int, height: int) -> tuple[float, float]:
+        """Isometric projection of an angle point scaled to the canvas."""
+        scale = min(width, height) * 0.22
+        x = point[0] / 128.0
+        y = point[1] / 128.0
+        z = point[2] / 128.0
+        iso_x = (x - y) * 0.8660254037844386
+        iso_y = (x + y) * 0.5 - z
+        return width / 2.0 + iso_x * scale, height / 2.0 + iso_y * scale
+
+    def _color_for(self, key: str) -> str:
+        device = self.engine.get_pawprint(key) if self.engine is not None else None
+        color = int(getattr(device, "led_color", 1) or 1)
+        return PAWPRINT_COLORS.get(color, "#888888")
+
+    def _redraw_views(self) -> None:
+        if not self._alive:
+            return
+        included = self.included_keys()
+        for position, canvas in self.view_canvases.items():
+            canvas.delete("all")
+            width, height = self._canvas_size(canvas)
+            if width <= 2 or height <= 2:
+                continue
+            if self._recording == position:
+                for key in included:
+                    points = self._rec_points.get(key, [])
+                    self._draw_points(canvas, points, self._color_for(key), width, height)
+            else:
+                for key in included:
+                    hull = self._hulls.get(key, {}).get(position)
+                    if hull is not None:
+                        self._draw_wireframe(
+                            canvas, hull, self._color_for(key), width, height
+                        )
+
+    def _draw_points(self, canvas, points, color: str, width: int, height: int) -> None:
+        if not points:
+            return
+        step = max(1, math.ceil(len(points) / self.MAX_DRAW_POINTS))
+        for point in points[::step]:
+            x, y = self._project(point, width, height)
+            canvas.create_oval(x - 1.5, y - 1.5, x + 1.5, y + 1.5, fill=color, outline="")
+
+    def _draw_wireframe(self, canvas, hull: dict, color: str, width: int, height: int) -> None:
+        vertices = hull.get("vertices") or []
+        for first, second in hull.get("edges") or []:
+            x1, y1 = self._project(vertices[first], width, height)
+            x2, y2 = self._project(vertices[second], width, height)
+            canvas.create_line(x1, y1, x2, y2, fill=color, width=1)
+
+    # ------------------------------------------------------------------- hull
+    @classmethod
+    def _downsample(cls, points, limit: Optional[int] = None) -> list[tuple[float, float, float]]:
+        """At most ``limit`` points: six extremes, then evenly spaced others."""
+        limit = cls.MAX_HULL_POINTS if limit is None else max(6, int(limit))
+        unique: list[tuple[float, float, float]] = []
+        seen = set()
+        for point in points:
+            try:
+                value = (float(point[0]), float(point[1]), float(point[2]))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if value not in seen:
+                seen.add(value)
+                unique.append(value)
+        if len(unique) <= limit:
+            return unique
+
+        selected: set[int] = set()
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                best_index: Optional[int] = None
+                best_value: Optional[float] = None
+                for index, point in enumerate(unique):
+                    value = sign * point[axis]
+                    if best_value is None or value > best_value:
+                        best_value = value
+                        best_index = index
+                if best_index is not None:
+                    selected.add(best_index)
+
+        remaining = [index for index in range(len(unique)) if index not in selected]
+        need = max(0, limit - len(selected))
+        if need >= len(remaining):
+            selected.update(remaining)
+        elif need == 1:
+            selected.add(remaining[len(remaining) // 2])
+        elif need > 1:
+            for step in range(need):
+                index = int(round(step * (len(remaining) - 1) / (need - 1)))
+                selected.add(remaining[index])
+        return [unique[index] for index in sorted(selected)]
+
+    @classmethod
+    def _convex_hull(cls, points, limit: Optional[int] = None) -> dict:
+        """Brute-force 3D convex hull of the downsampled cloud.
+
+        Every triple whose plane has all other points on one side becomes a
+        facet triangle; duplicate planes are kept once in ``facets`` (used for
+        inside/outside tests) while all triangles feed the wireframe ``edges``.
+        """
+        vertices = cls._downsample(points, limit)
+        hull: dict = {"vertices": vertices, "facets": [], "triangles": [], "edges": []}
+        count = len(vertices)
+        if count < 4:
+            return hull
+
+        tolerance = 1e-6
+        planes = set()
+        edges = set()
+        triangles: list[tuple[int, int, int]] = []
+        facets: list[tuple[float, float, float, float]] = []
+        for first in range(count - 2):
+            ax, ay, az = vertices[first]
+            for second in range(first + 1, count - 1):
+                bx, by, bz = vertices[second]
+                ux, uy, uz = bx - ax, by - ay, bz - az
+                for third in range(second + 1, count):
+                    cx, cy, cz = vertices[third]
+                    vx, vy, vz = cx - ax, cy - ay, cz - az
+                    nx = uy * vz - uz * vy
+                    ny = uz * vx - ux * vz
+                    nz = ux * vy - uy * vx
+                    norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+                    if norm < 1e-12:
+                        continue
+                    nx, ny, nz = nx / norm, ny / norm, nz / norm
+                    offset = -(nx * ax + ny * ay + nz * az)
+                    positive = False
+                    negative = False
+                    for px, py, pz in vertices:
+                        signed = nx * px + ny * py + nz * pz + offset
+                        if signed > tolerance:
+                            positive = True
+                        elif signed < -tolerance:
+                            negative = True
+                        if positive and negative:
+                            break
+                    if positive and negative:
+                        continue
+                    if not positive and not negative:
+                        # All points are (nearly) coplanar: no 3D facet.
+                        continue
+                    if positive:
+                        nx, ny, nz = -nx, -ny, -nz
+                        offset = -offset
+                    key = (round(nx, 6), round(ny, 6), round(nz, 6), round(offset, 6))
+                    if key not in planes:
+                        planes.add(key)
+                        facets.append((nx, ny, nz, offset))
+                    triangles.append((first, second, third))
+                    edges.add((first, second))
+                    edges.add((first, third))
+                    edges.add((second, third))
+
+        hull["facets"] = facets
+        hull["triangles"] = triangles
+        hull["edges"] = sorted(edges)
+        return hull
+
+    # ------------------------------------------------------------------- таймеры
+    def _auto_refresh(self) -> None:
+        if not self._alive:
+            return
+        try:
+            self._rebuild()
+            self.after(self.REFRESH_MS, self._auto_refresh)
+        except tk.TclError:
+            self._alive = False
+
+    def _auto_update(self) -> None:
+        if not self._alive:
+            return
+        try:
+            self._tick()
+            self.after(self.UPDATE_MS, self._auto_update)
+        except tk.TclError:
+            self._alive = False
+
+    def _tick(self) -> None:
+        if not self._alive:
+            return
+        if self._recording is not None:
+            self._record_sample()
+            self._redraw_views()
+        self._update_labels()
+
+    def destroy(self) -> None:
+        self._alive = False
+        super().destroy()
+
+
 class ModuleFactories:
     """Фабрики виджетов, общие для окна и групп."""
 
@@ -807,6 +1390,11 @@ class ModuleFactories:
     def paw_calibrator(self, caption: str = "", **kwargs) -> PawCalibrator:
         return self._add(
             PawCalibrator(self.body, engine=self.engine, caption=caption, **kwargs)
+        )
+
+    def paw_hull_calibrator(self, caption: str = "", **kwargs) -> HullCalibrator:
+        return self._add(
+            HullCalibrator(self.body, engine=self.engine, caption=caption, **kwargs)
         )
 
     def label(self, text: str) -> ttk.Label:

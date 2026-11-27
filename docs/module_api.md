@@ -178,6 +178,7 @@ switches the window to free mode.
 | `win.pill(caption, options, value, on_change)` | switch between options |
 | `win.paw_selector(caption, on_change)` | pick one PawPrint by colour |
 | `win.paw_calibrator(caption, on_change)` | two-position angle calibration panel |
+| `win.paw_hull_calibrator(caption, on_change)` | two-position 3D convex-hull calibration panel |
 | `win.label(text)` | text row |
 | `win.canvas(height=70)` | empty dark canvas for custom drawing |
 | `win.group(caption, layout="column")` | container with the same factories inside |
@@ -226,7 +227,25 @@ methods are `included_keys()`, `set_included(key, included=True)`, `ranges()`,
 `distance(position)`, `distances()` and `refresh()`; `on_change()` fires when a box or the
 included set changes.
 
-A complete example is `user_logic/ui_demo.py`.
+### 5.9 3D hull calibration panel
+
+`win.paw_hull_calibrator("Caption")` records the full `angle_x`/`angle_y`/`angle_z` cloud
+for each position. Two isometric views draw live dots while recording and the convex-hull
+wireframe after stopping. It has the same public methods as the calibration panel:
+`included_keys()`, `set_included(key, included=True)`, `ranges()`, `distance(position)`,
+`distances()` and `refresh()`, plus `pos_buttons` and the `_start_calibration(position)` /
+`_stop_calibration()` helpers. `ranges()` returns the raw clouds:
+`{key: {"pos1": [(x, y, z), ...], "pos2": [...]}}`.
+
+The distance is negative inside the hull (the distance to the nearest facet plane) and
+positive outside (the distance to the nearest cloud vertex). Aggregation is the same as in
+the box panel: if any device is outside, only positive values are summed; otherwise the
+negative values are summed. With no calibration the value is `None` and the label shows an
+en dash.
+
+A complete example is `user_logic/hull_calibrator_demo.py`.
+
+A complete example for the box panel is `user_logic/ui_demo.py`.
 
 ## 6. PawPrintDevice
 
