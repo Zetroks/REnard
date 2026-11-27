@@ -1,9 +1,12 @@
 """Showcase: calibrate PawPrint positions as 3D convex hulls of their angles.
 
 Click "Calibrate pos 1" while every included PawPrint sweeps through position 1,
-then click "Stop pos 1"; repeat for position 2. Each position view draws the live
-angle cloud as dots and, after stopping, its convex-hull wireframe. The labels
-below show the signed distance: negative inside the hull, positive outside.
+then click "Stop pos 1"; repeat for position 2. Every connected PawPrint gets its
+own 3D graph: the pos 1 hull, the pos 2 hull in a greyish variant of its colour,
+the live angle cloud while recording, the current angle point with its
+projections onto the XY/XZ/YZ planes, and the X/Y/Z axes. The labels below the
+grid and the graph captions show the signed distance: negative inside the hull,
+positive outside.
 """
 
 from engine import Module

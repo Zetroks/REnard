@@ -230,8 +230,11 @@ included set changes.
 ### 5.9 3D hull calibration panel
 
 `win.paw_hull_calibrator("Caption")` records the full `angle_x`/`angle_y`/`angle_z` cloud
-for each position. Two isometric views draw live dots while recording and the convex-hull
-wireframe after stopping. It has the same public methods as the calibration panel:
+for each position. Every connected PawPrint gets its own 3D graph in a grid
+(`calibrator.canvases[key]`): the pos 1 convex hull in the indicator colour, the pos 2
+hull in a greyish variant of that colour, live dots while recording, the current angle
+point as a bright dot with hollow projections onto the XY/XZ/YZ planes and dashed guide
+lines, plus the X/Y/Z axes. It has the same public methods as the calibration panel:
 `included_keys()`, `set_included(key, included=True)`, `ranges()`, `distance(position)`,
 `distances()` and `refresh()`, plus `pos_buttons` and the `_start_calibration(position)` /
 `_stop_calibration()` helpers. `ranges()` returns the raw clouds:

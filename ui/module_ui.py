@@ -788,10 +788,15 @@ class HullCalibrator(ttk.Frame):
     indicator colour and an "include" checkbox. Only included devices are
     recorded and only they participate in the distance.
 
-    Two dark canvases show an isometric projection of the clouds: while
-    recording the view of the active position draws live dots in the device
-    colour; after stopping it draws the wireframe of the 3D convex hull. The
-    two labels below the views show the aggregated signed distance.
+    Every connected PawPrint also gets its own dark 3D canvas (~180x180) in a
+    grid. A canvas draws the angle-space axes (X/Y/Z from the origin), the
+    device's convex hull for pos 1 in its indicator colour and for pos 2 in a
+    greyish variant of that colour, the device's current angle point as a
+    bright dot refreshed at ~20 Hz, and the projections of that point onto the
+    base planes XY/XZ/YZ as hollow dots with thin dashed guide lines. While a
+    position is recording its accumulating points are drawn as small live dots.
+    The two labels below the grid show the aggregated signed distance, and every
+    canvas caption carries the two per-device distances.
 
     Distance for one device and one position, against the hull ``H`` of the
     downsampled cloud (outward unit normals ``n_i``, plane offsets ``d_i``)::
@@ -814,7 +819,11 @@ class HullCalibrator(ttk.Frame):
     UPDATE_MS = 50
     AXES = ("x", "y", "z")
     POSITIONS = ("pos1", "pos2")
-    VIEW_SIZE = 160
+    VIEW_SIZE = 180
+    GRID_COLUMNS = 3
+    AXIS_LENGTH = 127.0
+    POSE_GREY = "#808080"
+    OVERLAY_TAGS = ("current", "proj", "shadow")
     MAX_HULL_POINTS = 60
     MAX_DRAW_POINTS = 400
     INSIDE_TOL = 1e-6
@@ -857,27 +866,11 @@ class HullCalibrator(ttk.Frame):
             self.pos_buttons[position] = button
         self.rows = ttk.Frame(self)
         self.rows.pack(fill="x")
-        self.views = ttk.Frame(self)
-        self.views.pack(fill="x", pady=(6, 0))
-        self.view_labels: dict[str, ttk.Label] = {}
-        self.view_canvases: dict[str, tk.Canvas] = {}
-        for position in self.POSITIONS:
-            column = ttk.Frame(self.views)
-            column.pack(side="left", padx=(0, 12))
-            label = ttk.Label(column, text=f"pos {position[-1]}")
-            label.pack(anchor="w")
-            canvas = tk.Canvas(
-                column,
-                width=self.VIEW_SIZE,
-                height=self.VIEW_SIZE,
-                bg=DARK["panel"],
-                highlightthickness=1,
-                highlightbackground=DARK["border"],
-                bd=0,
-            )
-            canvas.pack()
-            self.view_labels[position] = label
-            self.view_canvases[position] = canvas
+        self.grid_frame = ttk.Frame(self)
+        self.grid_frame.pack(fill="both", expand=True, pady=(6, 0))
+        self.canvases: dict[str, tk.Canvas] = {}
+        self.captions: dict[str, ttk.Label] = {}
+        self._cells: dict[str, ttk.Frame] = {}
         self.pos1_label = ttk.Label(self, text=self._distance_text("pos1", None))
         self.pos1_label.pack(anchor="w", pady=(6, 0))
         self.pos2_label = ttk.Label(self, text=self._distance_text("pos2", None))
@@ -917,39 +910,77 @@ class HullCalibrator(ttk.Frame):
 
     # ------------------------------------------------------------------ layout
     def refresh(self) -> None:
-        """Re-scan connected PawPrints, sample a recording and repaint the views."""
+        """Re-scan connected PawPrints, sample a recording and repaint canvases."""
         self._rebuild(force=True)
         if self._recording is not None:
             self._record_sample()
-        self._redraw_views()
+        self._redraw_canvases()
         self._update_labels()
 
     def _rebuild(self, force: bool = False) -> None:
         devices = self._pawprints()
         keys = sorted(devices)
-        if not force and keys == self._keys:
+        changed = keys != self._keys or (not keys and self._empty_label is None)
+        if not changed and not force:
             return
-        for row in self._rows.values():
-            row.destroy()
-        self._rows.clear()
-        for key in list(self._vars):
-            if key not in devices:
-                self._vars.pop(key, None)
-        if self._empty_label is not None:
-            self._empty_label.destroy()
-            self._empty_label = None
-        self._keys = keys
-        for key in keys:
-            if key not in self._vars:
-                self._vars[key] = tk.BooleanVar(master=self, value=True)
-            self._make_row(key, devices[key])
-        if not keys:
-            self._empty_label = ttk.Label(
-                self.rows, text="none connected", foreground=DARK["muted"]
-            )
-            self._empty_label.pack(anchor="w")
-        self._redraw_views()
+        if changed:
+            self._clear_cells()
+            for row in self._rows.values():
+                row.destroy()
+            self._rows.clear()
+            for key in list(self._vars):
+                if key not in devices:
+                    self._vars.pop(key, None)
+            if self._empty_label is not None:
+                self._empty_label.destroy()
+                self._empty_label = None
+            self._keys = keys
+            for key in keys:
+                if key not in self._vars:
+                    self._vars[key] = tk.BooleanVar(master=self, value=True)
+                self._make_row(key, devices[key])
+                self._make_cell(key, devices[key])
+            if not keys:
+                self._empty_label = ttk.Label(
+                    self.rows, text="none connected", foreground=DARK["muted"]
+                )
+                self._empty_label.pack(anchor="w")
+        self._redraw_canvases()
         self._update_labels()
+
+    def _make_cell(self, key: str, device) -> None:
+        """One 3D graph per device: dark canvas plus a distance caption."""
+        cell = ttk.Frame(self.grid_frame)
+        row, column = divmod(len(self.canvases), self.GRID_COLUMNS)
+        cell.grid(row=row, column=column, padx=(0, 8), pady=(0, 4), sticky="nw")
+        canvas = tk.Canvas(
+            cell,
+            width=self.VIEW_SIZE,
+            height=self.VIEW_SIZE,
+            bg=DARK["panel"],
+            highlightthickness=1,
+            highlightbackground=DARK["border"],
+            bd=0,
+        )
+        canvas.pack()
+        caption = ttk.Label(
+            cell,
+            text=f"{key}\n{self._caption_text(key)}",
+            foreground=DARK["muted"],
+            font=("Segoe UI", 8),
+            justify="left",
+        )
+        caption.pack(anchor="w")
+        self._cells[key] = cell
+        self.canvases[key] = canvas
+        self.captions[key] = caption
+
+    def _clear_cells(self) -> None:
+        for cell in self._cells.values():
+            cell.destroy()
+        self._cells.clear()
+        self.canvases.clear()
+        self.captions.clear()
 
     def _make_row(self, key: str, device) -> None:
         row = ttk.Frame(self.rows)
@@ -1033,7 +1064,7 @@ class HullCalibrator(ttk.Frame):
         self._rec_points = {}
         self._record_sample()
         self._refresh_buttons()
-        self._redraw_views()
+        self._redraw_canvases()
         self._update_labels()
 
     def _stop_calibration(self) -> None:
@@ -1054,7 +1085,7 @@ class HullCalibrator(ttk.Frame):
             self._hulls.setdefault(key, {})[position] = self._convex_hull(cloud)
             changed = True
         self._rec_points = {}
-        self._redraw_views()
+        self._redraw_canvases()
         self._update_labels()
         if changed:
             self._notify()
@@ -1139,13 +1170,41 @@ class HullCalibrator(ttk.Frame):
         number = "–" if value is None else f"{value:.1f}"
         return f"pos {position[-1]} distance: {number}"
 
+    def _device_distance(
+        self, key: str, position: str, included: Optional[set[str]] = None
+    ) -> Optional[float]:
+        """Signed hull distance for one device (display only, same math)."""
+        if position not in self.POSITIONS:
+            return None
+        if included is None:
+            included = set(self.included_keys())
+        if key not in included:
+            return None
+        angles = self._angles_for(key)
+        hull = self._hulls.get(key, {}).get(position)
+        if angles is None or hull is None:
+            return None
+        return self._hull_distance((angles["x"], angles["y"], angles["z"]), hull)
+
+    def _caption_text(self, key: str, included: Optional[set[str]] = None) -> str:
+        """Distances of one device for both positions, as a caption line."""
+        parts = []
+        for position in self.POSITIONS:
+            value = self._device_distance(key, position, included)
+            number = "–" if value is None else f"{value:.1f}"
+            parts.append(f"pos {position[-1]}: {number}")
+        return "    ".join(parts)
+
     def _update_labels(self) -> None:
         values = self.distances()
         self.pos1_label.configure(text=self._distance_text("pos1", values["pos1"]))
         self.pos2_label.configure(text=self._distance_text("pos2", values["pos2"]))
+        included = set(self.included_keys())
+        for key, caption in self.captions.items():
+            caption.configure(text=f"{key}\n{self._caption_text(key, included)}")
 
     def _on_inclusion_changed(self) -> None:
-        self._redraw_views()
+        self._redraw_canvases()
         self._update_labels()
         self._notify()
 
@@ -1154,13 +1213,13 @@ class HullCalibrator(ttk.Frame):
             self.on_change()
 
     # ------------------------------------------------------------ отрисовка 3D
-    @staticmethod
-    def _canvas_size(canvas: tk.Canvas) -> tuple[int, int]:
+    @classmethod
+    def _canvas_size(cls, canvas: tk.Canvas) -> tuple[int, int]:
         width, height = canvas.winfo_width(), canvas.winfo_height()
         if width <= 1:
-            width = int(float(canvas.cget("width")) or 160)
+            width = int(float(canvas.cget("width")) or cls.VIEW_SIZE)
         if height <= 1:
-            height = int(float(canvas.cget("height")) or 160)
+            height = int(float(canvas.cget("height")) or cls.VIEW_SIZE)
         return width, height
 
     @staticmethod
@@ -1179,41 +1238,166 @@ class HullCalibrator(ttk.Frame):
         color = int(getattr(device, "led_color", 1) or 1)
         return PAWPRINT_COLORS.get(color, "#888888")
 
-    def _redraw_views(self) -> None:
+    @staticmethod
+    def _rgb(color: str) -> tuple[int, int, int]:
+        value = str(color).lstrip("#")
+        return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+
+    @classmethod
+    def _blend(cls, first: str, second: str, amount: float) -> str:
+        """Mix two ``#rrggbb`` colours: 0.0 keeps ``first``, 1.0 gives ``second``."""
+        amount = max(0.0, min(1.0, float(amount)))
+        a, b = cls._rgb(first), cls._rgb(second)
+        mixed = [int(round(a[i] + (b[i] - a[i]) * amount)) for i in range(3)]
+        return "#{:02x}{:02x}{:02x}".format(*mixed)
+
+    def _pose_color(self, key: str, position: str) -> str:
+        """pos 1 in the device colour, pos 2 a greyish variant of it."""
+        base = self._color_for(key)
+        if position == "pos2":
+            return self._blend(base, self.POSE_GREY, 0.45)
+        return base
+
+    def _redraw_canvases(self) -> None:
+        """Rebuild each per-device graph: axes, both hulls, live points, overlay."""
         if not self._alive:
             return
-        included = self.included_keys()
-        for position, canvas in self.view_canvases.items():
+        included = set(self.included_keys())
+        for key, canvas in self.canvases.items():
             canvas.delete("all")
             width, height = self._canvas_size(canvas)
             if width <= 2 or height <= 2:
                 continue
-            if self._recording == position:
-                for key in included:
-                    points = self._rec_points.get(key, [])
-                    self._draw_points(canvas, points, self._color_for(key), width, height)
-            else:
-                for key in included:
-                    hull = self._hulls.get(key, {}).get(position)
-                    if hull is not None:
-                        self._draw_wireframe(
-                            canvas, hull, self._color_for(key), width, height
-                        )
+            self._draw_axes(canvas, width, height)
+            if key not in included:
+                continue
+            for position in self.POSITIONS:
+                hull = self._hulls.get(key, {}).get(position)
+                if hull is None:
+                    continue
+                self._draw_wireframe(
+                    canvas,
+                    hull,
+                    self._pose_color(key, position),
+                    width,
+                    height,
+                    tags=("hull", position),
+                )
+            if self._recording is not None:
+                self._draw_points(
+                    canvas,
+                    self._rec_points.get(key, []),
+                    self._pose_color(key, self._recording),
+                    width,
+                    height,
+                    tags=("live", f"live_{self._recording}"),
+                )
+            self._draw_current(key, canvas, width, height)
 
-    def _draw_points(self, canvas, points, color: str, width: int, height: int) -> None:
+    def _redraw_overlay(self) -> None:
+        """Fast 20 Hz update: only the current point and its plane projections."""
+        if not self._alive:
+            return
+        included = set(self.included_keys())
+        for key, canvas in self.canvases.items():
+            if key not in included:
+                continue
+            for tag in self.OVERLAY_TAGS:
+                canvas.delete(tag)
+            width, height = self._canvas_size(canvas)
+            if width <= 2 or height <= 2:
+                continue
+            self._draw_current(key, canvas, width, height)
+
+    def _draw_axes(self, canvas, width: int, height: int) -> None:
+        """Angle-space X/Y/Z axes drawn from the origin, with labels."""
+        ox, oy = self._project((0.0, 0.0, 0.0), width, height)
+        tips = (
+            ("X", (self.AXIS_LENGTH, 0.0, 0.0)),
+            ("Y", (0.0, self.AXIS_LENGTH, 0.0)),
+            ("Z", (0.0, 0.0, self.AXIS_LENGTH)),
+        )
+        for name, point in tips:
+            tx, ty = self._project(point, width, height)
+            canvas.create_line(
+                ox, oy, tx, ty, fill=DARK["muted"], width=1, tags=("axis",)
+            )
+            dx, dy = tx - ox, ty - oy
+            length = math.hypot(dx, dy) or 1.0
+            canvas.create_text(
+                tx + dx / length * 7.0,
+                ty + dy / length * 7.0,
+                text=name,
+                fill=DARK["muted"],
+                font=("Segoe UI", 8),
+                tags=("axis", "axis_label"),
+            )
+
+    def _draw_points(
+        self, canvas, points, color: str, width: int, height: int, tags=("live",)
+    ) -> None:
         if not points:
             return
         step = max(1, math.ceil(len(points) / self.MAX_DRAW_POINTS))
         for point in points[::step]:
             x, y = self._project(point, width, height)
-            canvas.create_oval(x - 1.5, y - 1.5, x + 1.5, y + 1.5, fill=color, outline="")
+            canvas.create_oval(
+                x - 1.5, y - 1.5, x + 1.5, y + 1.5, fill=color, outline="", tags=tags
+            )
 
-    def _draw_wireframe(self, canvas, hull: dict, color: str, width: int, height: int) -> None:
+    def _draw_wireframe(
+        self, canvas, hull: dict, color: str, width: int, height: int, tags=("hull",)
+    ) -> None:
         vertices = hull.get("vertices") or []
         for first, second in hull.get("edges") or []:
             x1, y1 = self._project(vertices[first], width, height)
             x2, y2 = self._project(vertices[second], width, height)
-            canvas.create_line(x1, y1, x2, y2, fill=color, width=1)
+            canvas.create_line(x1, y1, x2, y2, fill=color, width=1, tags=tags)
+
+    def _draw_current(self, key: str, canvas, width: int, height: int) -> None:
+        """Bright current point and its hollow projections onto XY/XZ/YZ."""
+        angles = self._angles_for(key)
+        if angles is None:
+            return
+        x, y, z = angles["x"], angles["y"], angles["z"]
+        base = self._color_for(key)
+        bright = self._blend(base, "#ffffff", 0.55)
+        cx, cy = self._project((x, y, z), width, height)
+        for plane, point in (
+            ("xy", (x, y, 0.0)),
+            ("xz", (x, 0.0, z)),
+            ("yz", (0.0, y, z)),
+        ):
+            px, py = self._project(point, width, height)
+            canvas.create_line(
+                cx,
+                cy,
+                px,
+                py,
+                fill=DARK["muted"],
+                width=1,
+                dash=(2, 3),
+                tags=("shadow", f"shadow_{plane}"),
+            )
+            canvas.create_oval(
+                px - 2,
+                py - 2,
+                px + 2,
+                py + 2,
+                outline=base,
+                fill="",
+                width=1,
+                tags=("proj", f"proj_{plane}"),
+            )
+        canvas.create_oval(
+            cx - 3.5,
+            cy - 3.5,
+            cx + 3.5,
+            cy + 3.5,
+            fill=bright,
+            outline="",
+            tags=("current",),
+        )
 
     # ------------------------------------------------------------------- hull
     @classmethod
@@ -1349,7 +1533,9 @@ class HullCalibrator(ttk.Frame):
             return
         if self._recording is not None:
             self._record_sample()
-            self._redraw_views()
+            self._redraw_canvases()
+        else:
+            self._redraw_overlay()
         self._update_labels()
 
     def destroy(self) -> None:

@@ -1,4 +1,4 @@
-"""Проверка HullCalibrator: две кнопки-тумблера, облака углов и 3D-выпуклая оболочка.
+"""Проверка HullCalibrator: кнопки-тумблеры, чипы include и отдельный 3D-график на устройство.
 
 Запуск:  python tools/smoke_hull.py
 """
@@ -73,17 +73,42 @@ def buttons(widget) -> list[ttk.Button]:
     return [child for child in descendants(widget) if isinstance(child, ttk.Button)]
 
 
+def axis_texts(canvas) -> set[str]:
+    """Подписи осей, нарисованные на 3D-холсте."""
+    return {
+        canvas.itemcget(item, "text")
+        for item in canvas.find_withtag("axis_label")
+        if canvas.type(item) == "text"
+    }
+
+
+def line_fills(canvas, tag: str) -> set[str]:
+    """Цвета линий с указанным тегом."""
+    return {
+        canvas.itemcget(item, "fill")
+        for item in canvas.find_withtag(tag)
+        if canvas.type(item) == "line"
+    }
+
+
 def record_cube(
     calibrator: HullCalibrator,
     engine: FakeEngine,
     position: str,
     offsets: dict[str, tuple[float, float, float]],
+    scale: float = 1.0,
 ) -> None:
     """Записать куб для каждого устройства из offsets (ключ -> центр)."""
     calibrator._start_calibration(position)
     for corner in CUBE:
         for key, centre in offsets.items():
-            feed(engine, key, centre[0] + corner[0], centre[1] + corner[1], centre[2] + corner[2])
+            feed(
+                engine,
+                key,
+                centre[0] + corner[0] * scale,
+                centre[1] + corner[1] * scale,
+                centre[2] + corner[2] * scale,
+            )
         calibrator.refresh()
     calibrator._stop_calibration()
 
@@ -152,33 +177,44 @@ def main() -> int:
         )
 
         check(
-            "два вида pos 1 / pos 2",
-            set(calibrator.view_canvases) == {"pos1", "pos2"}
-            and all(isinstance(canvas, tk.Canvas) for canvas in calibrator.view_canvases.values()),
-            str(list(calibrator.view_canvases)),
+            "холст на каждое устройство",
+            set(calibrator.canvases) == {"pawprint-1", "pawprint-2"}
+            and all(isinstance(canvas, tk.Canvas) for canvas in calibrator.canvases.values()),
+            str(list(calibrator.canvases)),
         )
         check(
-            "подписи видов",
-            [calibrator.view_labels[p].cget("text") for p in ("pos1", "pos2")]
-            == ["pos 1", "pos 2"],
-            str([calibrator.view_labels[p].cget("text") for p in ("pos1", "pos2")]),
-        )
-        check(
-            "виды в тёмной палитре с рамкой",
+            "холсты в тёмной палитре с рамкой",
             all(
                 canvas.cget("bg") == DARK["panel"]
                 and canvas.cget("highlightbackground") == DARK["border"]
-                for canvas in calibrator.view_canvases.values()
+                for canvas in calibrator.canvases.values()
             ),
-            str([canvas.cget("bg") for canvas in calibrator.view_canvases.values()]),
+            str([canvas.cget("bg") for canvas in calibrator.canvases.values()]),
         )
         check(
-            "виды 160x160",
+            "холсты 180x180",
             all(
-                (int(canvas.cget("width")), int(canvas.cget("height"))) == (160, 160)
-                for canvas in calibrator.view_canvases.values()
+                (int(canvas.cget("width")), int(canvas.cget("height")))
+                == (HullCalibrator.VIEW_SIZE, HullCalibrator.VIEW_SIZE)
+                for canvas in calibrator.canvases.values()
             ),
-            str([(c.cget("width"), c.cget("height")) for c in calibrator.view_canvases.values()]),
+            str([(c.cget("width"), c.cget("height")) for c in calibrator.canvases.values()]),
+        )
+        check(
+            "подпись холста: имя устройства",
+            all(
+                key in calibrator.captions[key].cget("text")
+                for key in ("pawprint-1", "pawprint-2")
+            ),
+            str([label.cget("text") for label in calibrator.captions.values()]),
+        )
+        check(
+            "оси X/Y/Z на каждом холсте",
+            all(
+                axis_texts(canvas) == {"X", "Y", "Z"}
+                for canvas in calibrator.canvases.values()
+            ),
+            str([axis_texts(canvas) for canvas in calibrator.canvases.values()]),
         )
         check(
             "подписи дистанции снизу",
@@ -188,8 +224,8 @@ def main() -> int:
         )
         check(
             "проекция центра в центр холста",
-            HullCalibrator._project((0.0, 0.0, 0.0), 160, 160) == (80.0, 80.0),
-            str(HullCalibrator._project((0.0, 0.0, 0.0), 160, 160)),
+            HullCalibrator._project((0.0, 0.0, 0.0), 180, 180) == (90.0, 90.0),
+            str(HullCalibrator._project((0.0, 0.0, 0.0), 180, 180)),
         )
 
         print("2) Кнопка-тумблер: клик начинает, повторный клик останавливает")
@@ -291,8 +327,13 @@ def main() -> int:
             for corner in CUBE:
                 feed(cube_engine, "pawprint-1", *corner)
                 cube.refresh()
-            live_types = {cube.view_canvases["pos1"].type(item) for item in cube.view_canvases["pos1"].find_all()}
-            check("во время записи рисуются точки", "oval" in live_types, str(live_types))
+            cube_canvas = cube.canvases["pawprint-1"]
+            live = cube_canvas.find_withtag("live")
+            check(
+                "во время записи рисуются живые точки",
+                len(live) > 0 and all(cube_canvas.type(item) == "oval" for item in live),
+                str([cube_canvas.type(item) for item in live][:5]),
+            )
             cube._stop_calibration()
 
             cloud = cube.ranges()["pawprint-1"]["pos1"]
@@ -301,17 +342,48 @@ def main() -> int:
             check("вершины оболочки", len(hull["vertices"]) == 8, str(len(hull["vertices"])))
             check("шесть плоскостей куба", len(hull["facets"]) == 6, str(len(hull["facets"])))
             check("рёбра каркаса", len(hull["edges"]) == 24, str(len(hull["edges"])))
-            wire_types = {cube.view_canvases["pos1"].type(item) for item in cube.view_canvases["pos1"].find_all()}
-            check("после остановки рисуется каркас", "line" in wire_types and "oval" not in wire_types, str(wire_types))
-            wire_fills = {
-                cube.view_canvases["pos1"].itemcget(item, "fill")
-                for item in cube.view_canvases["pos1"].find_all()
-                if cube.view_canvases["pos1"].type(item) == "line"
-            }
+            check(
+                "после остановки живые точки убраны",
+                not cube_canvas.find_withtag("live"),
+                str(len(cube_canvas.find_withtag("live"))),
+            )
+            check(
+                "после остановки рисуется каркас",
+                len(cube_canvas.find_withtag("hull")) == 24,
+                str(len(cube_canvas.find_withtag("hull"))),
+            )
             check(
                 "каркас в цвете устройства",
-                wire_fills == {PAWPRINT_COLORS[1]},
-                str(wire_fills),
+                line_fills(cube_canvas, "pos1") == {PAWPRINT_COLORS[1]},
+                str(line_fills(cube_canvas, "pos1")),
+            )
+            current = cube_canvas.find_withtag("current")
+            check(
+                "текущая точка на холсте",
+                len(current) == 1 and cube_canvas.type(current[0]) == "oval",
+                str(current),
+            )
+            proj = cube_canvas.find_withtag("proj")
+            check(
+                "три проекции на базовые плоскости",
+                len(proj) == 3
+                and all(
+                    cube_canvas.type(item) == "oval"
+                    and cube_canvas.itemcget(item, "fill") == ""
+                    for item in proj
+                ),
+                str([(cube_canvas.type(i), cube_canvas.itemcget(i, "fill")) for i in proj]),
+            )
+            shadow = cube_canvas.find_withtag("shadow")
+            check(
+                "три пунктирные направляющие",
+                len(shadow) == 3
+                and all(
+                    cube_canvas.type(item) == "line"
+                    and cube_canvas.itemcget(item, "dash") != ""
+                    for item in shadow
+                ),
+                str([(cube_canvas.type(i), cube_canvas.itemcget(i, "dash")) for i in shadow]),
             )
 
             direct = HullCalibrator._convex_hull(CUBE)
@@ -372,6 +444,142 @@ def main() -> int:
         finally:
             cube_window.close()
 
+        print("5b) Отдельный график на каждое устройство: обе оболочки, точка, проекции")
+        graph_engine = FakeEngine()
+        graph_engine.pawprints = {"pawprint-1": FakePaw(1), "pawprint-2": FakePaw(2)}
+        graph_window = ModuleWindow(graph_engine, "graph", (620, 520))
+        graph_window.withdraw()
+        try:
+            graph = graph_window.paw_hull_calibrator()
+            centres = {
+                "pawprint-1": (0.0, 0.0, 0.0),
+                "pawprint-2": (100.0, 100.0, 100.0),
+            }
+            record_cube(graph, graph_engine, "pos1", centres)
+            record_cube(graph, graph_engine, "pos2", centres, scale=2.0)
+            feed(graph_engine, "pawprint-1", 0, 0, 0)
+            feed(graph_engine, "pawprint-2", 100, 100, 100)
+            graph.refresh()
+
+            check(
+                "холст на устройство в сетке",
+                set(graph.canvases) == {"pawprint-1", "pawprint-2"}
+                and len(graph.canvases) == len(graph._rows),
+                str(list(graph.canvases)),
+            )
+            for key, color_index in (("pawprint-1", 1), ("pawprint-2", 2)):
+                canvas = graph.canvases[key]
+                base = PAWPRINT_COLORS[color_index]
+                pos1_lines = [
+                    item
+                    for item in canvas.find_withtag("pos1")
+                    if canvas.type(item) == "line"
+                ]
+                pos2_lines = [
+                    item
+                    for item in canvas.find_withtag("pos2")
+                    if canvas.type(item) == "line"
+                ]
+                check(
+                    f"{key}: оболочка pos 1 в цвете устройства",
+                    len(pos1_lines) == 24
+                    and {canvas.itemcget(item, "fill") for item in pos1_lines} == {base},
+                    str({canvas.itemcget(item, "fill") for item in pos1_lines}),
+                )
+                pos2_fills = {canvas.itemcget(item, "fill") for item in pos2_lines}
+                check(
+                    f"{key}: оболочка pos 2 — вариант цвета",
+                    len(pos2_lines) == 24
+                    and len(pos2_fills) == 1
+                    and base not in pos2_fills,
+                    f"{len(pos2_lines)} {pos2_fills} vs {base}",
+                )
+                current = canvas.find_withtag("current")
+                check(
+                    f"{key}: текущая точка",
+                    len(current) == 1 and canvas.type(current[0]) == "oval",
+                    str(current),
+                )
+                current_fill = canvas.itemcget(current[0], "fill") if current else ""
+                check(
+                    f"{key}: текущая точка яркая",
+                    bool(current_fill) and current_fill not in (base, ""),
+                    current_fill,
+                )
+                proj = canvas.find_withtag("proj")
+                check(
+                    f"{key}: три проекции на базовые плоскости",
+                    len(proj) == 3
+                    and all(
+                        canvas.type(item) == "oval"
+                        and canvas.itemcget(item, "fill") == ""
+                        for item in proj
+                    ),
+                    str([(canvas.type(i), canvas.itemcget(i, "fill")) for i in proj]),
+                )
+                shadow = canvas.find_withtag("shadow")
+                check(
+                    f"{key}: три пунктирные направляющие",
+                    len(shadow) == 3
+                    and all(
+                        canvas.type(item) == "line"
+                        and canvas.itemcget(item, "dash") != ""
+                        for item in shadow
+                    ),
+                    str([(canvas.type(i), canvas.itemcget(i, "dash")) for i in shadow]),
+                )
+                check(
+                    f"{key}: оси X/Y/Z",
+                    axis_texts(canvas) == {"X", "Y", "Z"},
+                    str(axis_texts(canvas)),
+                )
+                caption = graph.captions[key].cget("text")
+                check(
+                    f"{key}: подпись с дистанциями",
+                    "pos 1: -10.0" in caption and "pos 2: -20.0" in caption,
+                    caption,
+                )
+
+            check(
+                "pos 1 агрегат не изменился",
+                graph.distance("pos1") == -20.0,
+                str(graph.distance("pos1")),
+            )
+            check(
+                "pos 2 агрегат не изменился",
+                graph.distance("pos2") == -40.0,
+                str(graph.distance("pos2")),
+            )
+            check(
+                "подписи дистанций снизу",
+                graph.pos1_label.cget("text") == "pos 1 distance: -20.0"
+                and graph.pos2_label.cget("text") == "pos 2 distance: -40.0",
+                f"{graph.pos1_label.cget('text')!r} / {graph.pos2_label.cget('text')!r}",
+            )
+
+            canvas = graph.canvases["pawprint-1"]
+            current = canvas.find_withtag("current")
+            before = canvas.coords(current[0]) if current else []
+            feed(graph_engine, "pawprint-1", 20, 0, 0)
+            graph._tick()
+            current = canvas.find_withtag("current")
+            check(
+                "тик 20 Гц двигает текущую точку",
+                len(current) == 1 and canvas.coords(current[0]) != before,
+                f"{before} -> {canvas.coords(current[0]) if current else None}",
+            )
+            check(
+                "тик не дублирует проекции и каркас",
+                len(canvas.find_withtag("proj")) == 3
+                and len(canvas.find_withtag("shadow")) == 3
+                and len(canvas.find_withtag("hull")) == 48,
+                f"proj={len(canvas.find_withtag('proj'))} "
+                f"shadow={len(canvas.find_withtag('shadow'))} "
+                f"hull={len(canvas.find_withtag('hull'))}",
+            )
+        finally:
+            graph_window.close()
+
         print("6) Агрегация: два внутри — сумма минусов, один снаружи — только плюс")
         agg_engine = FakeEngine()
         agg_engine.pawprints = {"pawprint-1": FakePaw(1), "pawprint-2": FakePaw(2)}
@@ -425,6 +633,12 @@ def main() -> int:
             )
 
             agg.set_included("pawprint-2", False)
+            check(
+                "исключённая оболочка не рисуется",
+                bool(agg.canvases["pawprint-1"].find_withtag("hull"))
+                and not agg.canvases["pawprint-2"].find_withtag("hull"),
+                str(len(agg.canvases["pawprint-2"].find_withtag("hull"))),
+            )
             feed(agg_engine, "pawprint-1", 0, 0, 0)
             feed(agg_engine, "pawprint-2", 300, 300, 300)
             agg.refresh()
@@ -552,6 +766,11 @@ def main() -> int:
             fresh.refresh()
             check("две строки", len(fresh._rows) == 2, str(list(fresh._rows)))
             check(
+                "холст нового устройства",
+                set(fresh.canvases) == {"pawprint-1", "pawprint-2"},
+                str(list(fresh.canvases)),
+            )
+            check(
                 "новое устройство включено",
                 "pawprint-2" in fresh.included_keys(),
                 str(fresh.included_keys()),
@@ -564,6 +783,18 @@ def main() -> int:
             fresh_engine.pawprints.pop("pawprint-2")
             fresh.refresh()
             check("отключённое устройство убрано", len(fresh._rows) == 1, str(list(fresh._rows)))
+            check(
+                "холст отключённого устройства убран",
+                set(fresh.canvases) == {"pawprint-1"},
+                str(list(fresh.canvases)),
+            )
+            fresh_engine.pawprints.clear()
+            fresh.refresh()
+            check(
+                "без устройств — подсказка вместо холстов",
+                fresh._empty_label is not None and not fresh.canvases,
+                f"{fresh._empty_label} / {list(fresh.canvases)}",
+            )
         finally:
             fresh_window.close()
 
