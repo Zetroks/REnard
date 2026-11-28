@@ -8,8 +8,10 @@ An HWL file is a binary stream of pulse records, not a ready-made waveform:
 
 The pulse rate is fixed at 40 pulses per second (one pulse per 25 ms), so four
 consecutive pulses are exactly one 100 ms B0 frame: four frequency bytes and
-four intensity bytes. The mapping to the protocol is the same one the hardware
-uses for every other wave:
+four intensity bytes. An HWL record is stereo, so the left and right sides are
+independent signals: ``side="left"`` reads ``left_amp/left_freq`` and
+``side="right"`` reads ``right_amp/right_freq``. The mapping to the protocol is
+the same one the hardware uses for every other wave:
 
 * normalised freq → Hz linearly inside ``channel_freq`` (default 10…100 Hz),
   period = ``1000 / Hz``, then compressed into the protocol byte::
@@ -38,6 +40,9 @@ HEADER = b"YEAHBOI!"
 PULSE_RATE = 40  # pulses per second, one pulse every 25 ms
 PULSES_PER_FRAME = 4  # four pulses = one 100 ms B0 frame
 RECORD = struct.Struct("<4f")  # left_amp, right_amp, left_freq, right_freq
+SIDES = ("left", "right")
+SIDE_AMP = {"left": 0, "right": 1}  # index of the amplitude inside a pulse record
+SIDE_FREQ = {"left": 2, "right": 3}  # index of the frequency inside a pulse record
 DEFAULT_CHANNEL_FREQ = (10, 100)  # Hz range for a normalised freq of 0…1
 SILENCE_FREQ = 10
 MIN_FREQ_CODE = 10
@@ -121,6 +126,16 @@ def load(path) -> Hwl:
     )
 
 
+def _side_indexes(side: str) -> tuple[int, int]:
+    """Validate ``side`` and return the ``(amplitude, frequency)`` pulse indexes."""
+    try:
+        return SIDE_AMP[side], SIDE_FREQ[side]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"unknown HWL side {side!r}: expected one of {', '.join(SIDES)}"
+        ) from None
+
+
 def freq_code(value, channel_freq=DEFAULT_CHANNEL_FREQ) -> int:
     """Map a normalised frequency (0…1) to the protocol period code (10…240)."""
     low, high = float(channel_freq[0]), float(channel_freq[1])
@@ -147,25 +162,29 @@ def intensity(value, amp_scale: float = 1.0) -> int:
 def frame_values(
     hwl: Hwl,
     index: int,
+    side: str = "left",
     *,
     channel_freq=DEFAULT_CHANNEL_FREQ,
     amp_scale: float = 1.0,
 ) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
     """Build one 100 ms frame from four pulses, starting at frame ``index``.
 
-    The left channel of the HWL record is used, because a ``Waveform`` (and one
-    B0 channel) carries a single signal. Missing pulses at the end are padded
-    with silence: frequency 10 and intensity 0.
+    HWL is stereo, while a ``Waveform`` (and one B0 channel) carries a single
+    signal, so ``side`` selects which half of every record is used:
+    ``"left"`` reads ``left_amp/left_freq`` and ``"right"`` reads
+    ``right_amp/right_freq``. Missing pulses at the end are padded with silence:
+    frequency 10 and intensity 0.
     """
+    amp_index, freq_index = _side_indexes(side)
     freqs: list[int] = []
     ints: list[int] = []
     start = index * PULSES_PER_FRAME
     for offset in range(PULSES_PER_FRAME):
         position = start + offset
         if position < len(hwl.pulses):
-            left_amp, _right_amp, left_freq, _right_freq = hwl.pulses[position]
-            freqs.append(freq_code(left_freq, channel_freq))
-            ints.append(intensity(left_amp, amp_scale))
+            pulse = hwl.pulses[position]
+            freqs.append(freq_code(pulse[freq_index], channel_freq))
+            ints.append(intensity(pulse[amp_index], amp_scale))
         else:
             freqs.append(SILENCE_FREQ)
             ints.append(0)
@@ -174,17 +193,22 @@ def frame_values(
 
 def to_waveform(
     hwl: Hwl,
+    side: str = "left",
     *,
     channel_freq=DEFAULT_CHANNEL_FREQ,
     amp_scale: float = 1.0,
     loop: bool = False,
 ) -> Waveform:
-    """Convert a loaded HWL file to a ready-to-play ``Waveform``."""
+    """Convert one side of a loaded HWL file to a ready-to-play ``Waveform``."""
     frame_count = hwl.frame_count
     if not frame_count:
         raise ValueError(f"{hwl.name}: the HWL file has no complete pulse records")
     frames = [
-        WaveFrame(*frame_values(hwl, index, channel_freq=channel_freq, amp_scale=amp_scale))
+        WaveFrame(
+            *frame_values(
+                hwl, index, side, channel_freq=channel_freq, amp_scale=amp_scale
+            )
+        )
         for index in range(frame_count)
     ]
     return Waveform(hwl.name, frames, loop=loop)

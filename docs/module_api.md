@@ -19,7 +19,8 @@ window directly from `init`.
 | `pawprint(key)` / `pawprints()` / `coyote` | reach connected devices |
 | `log(message)` | write a line to the engine log |
 | `play_ambient(...)` / `play_temp(...)` | start the looping or the one-shot wave layer |
-| `play_hwl(...)` | play an HWL pulse file (40 pulses/s) as the ambient wave |
+| `play_hwl(...)` | play a stereo HWL pulse file (40 pulses/s): left → A, right → B |
+| `hwl_tree(...)` | nested directory/file tree for the HWL library |
 | `is_ambient_playing(...)` / `is_temp_playing(...)` | query the wave layers |
 | `stop_pulses()` | remove both layers on both channels |
 | `append_waveform(...)` / `append_waveforms(...)` | push live 100 ms frames |
@@ -70,16 +71,37 @@ def play_temp(source=None, channel="A", intensity_delta=0)
 def is_ambient_playing(channel="A") -> bool  # is the channel's constant wave running
 def is_temp_playing(channel="A") -> bool     # is the one-shot wave running now
 def stop_pulses()                            # remove both waves on both channels
-def play_hwl(path, channel="A", loop=True, amp_scale=1.0) -> bool
-# load a YEAHBOI! HWL pulse file and play it as the channel's ambient wave;
+def play_hwl(path, loop=True, amp_scale=1.0, both=True, channel="A") -> bool
+# load a YEAHBOI! HWL stereo pulse file and play it as ambient waves;
 # relative paths resolve against the project root. Four 25 ms pulses make one
-# 100 ms B0 frame. Returns False when the file is missing/invalid or no Coyote
-# is connected. A complete example is user_logic/hwl_player.py.
+# 100 ms B0 frame. HWL records carry two signals: with both=True the left side
+# plays on channel A and the right side on channel B (two ambient waves from
+# one load; channel is ignored). both=False plays only the left side on
+# `channel` (default A), which keeps the old single-channel behaviour.
+# Returns False when the file is missing/invalid or no Coyote is connected.
+# A complete example is user_logic/hwl_tree.py (file tree) and
+# user_logic/hwl_player.py (file board).
 ```
 
 Channels are independent: A and B can run different waves at the same time.
 
-### 2.3 Timers
+### 2.3 HWL files
+
+```python
+def hwl_files() -> list[Path]                 # *.hwl under "HWL (v2 Yin)" (or the project root)
+def load_hwl(path) -> Hwl | None              # parse a YEAHBOI! file, None when invalid
+def hwl_frame(data, index, side="left", *, amp_scale=1.0) -> (freqs, ints) | None
+# one 100 ms frame from four pulses; side="left" uses left_amp/left_freq and
+# side="right" uses right_amp/right_freq; the last frame is padded with silence
+def hwl_tree(folder=None) -> list[dict]
+# nested file tree grouped by directory segments relative to the scan root:
+# {"name", "path", "is_dir", "children": [...]} (files omit "children");
+# directories come first, then files, both case-insensitively sorted. Pass the
+# result straight to win.file_tree(...). Module code has no filesystem access,
+# so this is the supported way to browse HWL folders.
+```
+
+### 2.4 Timers
 
 ```python
 def after(delay_ms, callback) -> int         # one-shot timer
@@ -189,6 +211,7 @@ switches the window to free mode.
 | `win.canvas(height=70)` | empty dark canvas for custom drawing |
 | `win.progress(length=400, maximum=100)` | determinate progress bar, `configure(value=...)` |
 | `win.scroll(height=280)` | scrollable column with the same factories inside |
+| `win.file_tree(tree, on_file=None)` | collapsible, scrollable file tree; see 5.10 |
 | `win.group(caption, layout="column")` | container with the same factories inside |
 | `win.layout(mode)` | rebuild the layout |
 | `win.free(widget, x, y, w, h)` | manual placement in fractions 0…1 |
@@ -257,6 +280,31 @@ en dash.
 A complete example is `user_logic/hull_calibrator_demo.py`.
 
 A complete example for the box panel is `user_logic/ui_demo.py`.
+
+### 5.10 File tree
+
+`win.file_tree(tree, on_file=None)` builds a collapsible file tree in a dark
+canvas + scrollbar viewport (the mouse wheel works). `tree` is a nested list of
+dicts, exactly what `app.hwl_tree(...)` returns:
+
+```python
+{"name": "Folder", "path": "C:/files", "is_dir": True, "children": [...]}
+{"name": "file.hwl", "path": "C:/files/file.hwl", "is_dir": False}
+```
+
+Directories show `▸` / `▾` and toggle their children when clicked; files show an
+icon (`♪` for `.hwl`) and call `on_file(path)`. Only the root level is built up
+front, so a library with thousands of files opens fast. The public methods are
+`expand(path)`, `collapse(path)`, `nodes()` (built path → row widget),
+`is_expanded(path)` and `refresh(tree)` for tests and programmatic control.
+
+```python
+win = app.window("HWL tree", (760, 620))
+tree = win.file_tree(app.hwl_tree(), on_file=lambda path: app.play_hwl(path))
+```
+
+A complete example is `user_logic/hwl_tree.py`; the list-based variant is
+`user_logic/hwl_player.py`.
 
 ## 6. PawPrintDevice
 

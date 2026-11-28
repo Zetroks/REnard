@@ -40,9 +40,11 @@ own windows, a hardware-free simulator and a module sandbox.
   lights, a distinct indicator colour per unit, trigger reset (`0x5F`).
 - **Waveforms** — JSON frames, looping ambient, one-shot temp with return to ambient,
   independent source per channel.
-- **HWL player** — load `YEAHBOI!` pulse files (40 pulses/s, the Yin library) with
-  `app.play_hwl(...)`, or browse them in the `user_logic/hwl_player.py` showcase with a
-  scrollable file board and a progress bar.
+- **HWL player** — load stereo `YEAHBOI!` pulse files (40 pulses/s, the Yin library):
+  `app.play_hwl(...)` sends the left side to channel A and the right side to channel B.
+  Browse the library in the collapsible **file tree** showcase
+  (`user_logic/hwl_tree.py`), or use the scrollable file board in
+  `user_logic/hwl_player.py`, both with a progress bar and live stereo playback.
 - **Modules** — `Module` class with `init/tick/on_*/shutdown`, a module window
   (touchpad, buttons, LCD, sliders, bars, pills, groups, PawPrint picker, canvas),
   timers (`app.after` / `app.every`) and live frames (`app.append_waveform`).

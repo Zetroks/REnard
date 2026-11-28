@@ -1,11 +1,13 @@
-"""Showcase: play HWL pulse files ("YEAHBOI!") frame by frame.
+"""Showcase: play stereo HWL pulse files ("YEAHBOI!") frame by frame.
 
 The board lists every HWL file found by ``app.hwl_files()`` (the bundled
 ``HWL (v2 Yin)`` library, or the project root when it is absent). Selecting a
 file loads it through ``app.load_hwl()``; Play resets the frame index and lets
-``tick`` feed the live queue, so the module keeps the pace and the progress bar
-stays honest. The heavy loading and scanning stays in the engine: module code
-runs in the sandbox and has no filesystem access of its own.
+``tick`` feed the live queues, so the module keeps the pace and the progress bar
+stays honest. HWL is stereo, so every frame is sent twice: the left side to
+channel A and the right side to channel B. The heavy loading and scanning stays
+in the engine: module code runs in the sandbox and has no filesystem access of
+its own.
 """
 
 from engine import Module
@@ -15,7 +17,8 @@ class HwlPlayer(Module):
     AHEAD = 3  # frames kept in the live queue, like wave_lab
     MAX_BUTTONS = 400  # enough for the library, still responsive in tkinter
     UI_MS = 100.0  # progress bar and clock refresh period
-    CHANNEL = "A"
+    CHANNEL = "A"  # left side
+    CHANNEL_B = "B"  # right side
     FRAME_PULSES = 4  # one B0 frame = four 25 ms pulses
 
     def __init__(self):
@@ -60,6 +63,7 @@ class HwlPlayer(Module):
     def shutdown(self, app):
         self.playing = False
         app.clear_waveform(self.CHANNEL)
+        app.clear_waveform(self.CHANNEL_B)
         app.log("hwl_player stopped")
 
     # -------------------------------------------------------------------- files
@@ -87,6 +91,7 @@ class HwlPlayer(Module):
         self.playing = False
         self.index = 0
         self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
         self.selected = path
         self.filename.configure(text=path.name)
         data = self.app.load_hwl(path)
@@ -118,6 +123,8 @@ class HwlPlayer(Module):
         if self.data is None or self.total_frames <= 0:
             self._set_status("no file selected")
             return
+        self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
         self.index = 0
         self.playing = True
         self._ui_accum = 0.0
@@ -132,6 +139,7 @@ class HwlPlayer(Module):
         self.playing = False
         self.index = 0
         self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
         self.progress.configure(value=0)
         self._refresh_ui()
         self._set_status("stopped")
@@ -150,20 +158,32 @@ class HwlPlayer(Module):
             return
         if self.index >= self.total_frames:
             # Everything is queued: wait for the B0 loop to drain it, then finish.
-            if app.pending_frames(self.CHANNEL) == 0:
+            if (
+                app.pending_frames(self.CHANNEL) == 0
+                and app.pending_frames(self.CHANNEL_B) == 0
+            ):
                 self._finish()
             return
         for _ in range(self.AHEAD):
             if app.pending_frames(self.CHANNEL) >= self.AHEAD:
                 break
-            values = app.hwl_frame(self.data, self.index, amp_scale=self.amp_scale)
-            if values is None:
+            left = app.hwl_frame(
+                self.data, self.index, side="left", amp_scale=self.amp_scale
+            )
+            right = app.hwl_frame(
+                self.data, self.index, side="right", amp_scale=self.amp_scale
+            )
+            if left is None or right is None:
                 self._finish()
                 return
-            freqs, ints = values
+            freqs, ints = left
             if not app.append_waveform(freqs, ints, self.CHANNEL):
                 self._set_status("not connected")
                 return
+            # The right side is appended together with the left one: pacing is
+            # based on channel A only, so both queues stay in step.
+            rfreqs, rints = right
+            app.append_waveform(rfreqs, rints, self.CHANNEL_B)
             self.index += 1
             if self.index >= self.total_frames:
                 break
@@ -172,6 +192,7 @@ class HwlPlayer(Module):
         self.playing = False
         self.index = self.total_frames
         self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
         self.progress.configure(value=100)
         self._refresh_ui()
         self._set_status("finished")

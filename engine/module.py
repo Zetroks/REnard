@@ -179,20 +179,104 @@ class ModuleApp:
                 self.log(f"hwl: {error}")
                 return None
 
-    def hwl_frame(self, data, index: int, *, amp_scale: float = 1.0):
-        """One 100 ms frame of a loaded HWL: ``(freqs, ints)`` or ``None``.
+    def hwl_frame(self, data, index: int, side: str = "left", *, amp_scale: float = 1.0):
+        """One 100 ms frame of an HWL file (a path or a loaded ``Hwl``).
 
-        Uses exactly the same mapping as ``engine.hwl.to_waveform``; the last
-        frame is padded with silence when the pulse count is not a multiple of 4.
+        HWL files are stereo; ``side`` picks the left (``left_amp/left_freq``)
+        or the right (``right_amp/right_freq``) half. Uses exactly the same
+        mapping as ``engine.hwl.to_waveform``; the last frame is padded with
+        silence when the pulse count is not a multiple of 4.
         """
+        if data is None:
+            return None
+        if not isinstance(data, hwl.Hwl):
+            data = self.load_hwl(data)
         if data is None or index < 0 or index >= data.frame_count:
             return None
-        return hwl.frame_values(data, index, amp_scale=amp_scale)
+        return hwl.frame_values(data, index, side, amp_scale=amp_scale)
+
+    def hwl_tree(self, folder=None) -> list[dict]:
+        """Nested ``.hwl`` file tree for the file-tree widget.
+
+        Scans ``folder`` (default: the bundled ``HWL (v2 Yin)`` library, falling
+        back to the project root) and groups the files by their directory
+        segments relative to the scan root. Every node is a dict::
+
+            {"name": str, "path": str, "is_dir": bool, "children": [...]}
+
+        Files have no ``children`` key. Siblings are sorted directories first,
+        then case-insensitively by name. Module code has no filesystem access,
+        so this is the supported way to feed ``win.file_tree(...)``.
+        """
+        with sandbox.trusted():
+            if folder is None:
+                root = ROOT / HWL_FOLDER
+                if not root.is_dir():
+                    root = ROOT
+            else:
+                root = _project_path(folder)
+            if not root.is_dir():
+                return []
+            files = hwl.scan(root)
+
+            tree: list[dict] = []
+            directories: dict[tuple[str, ...], dict] = {}
+            for file in files:
+                try:
+                    parts = file.relative_to(root).parts
+                except ValueError:  # pragma: no cover - scan() always stays under root
+                    parts = (file.name,)
+                if not parts:
+                    continue
+                container = tree
+                key: tuple[str, ...] = ()
+                for segment in parts[:-1]:
+                    key += (segment,)
+                    node = directories.get(key)
+                    if node is None:
+                        node = {
+                            "name": segment,
+                            "path": str(root.joinpath(*key)),
+                            "is_dir": True,
+                            "children": [],
+                        }
+                        directories[key] = node
+                        container.append(node)
+                    container = node["children"]
+                container.append(
+                    {"name": parts[-1], "path": str(file), "is_dir": False}
+                )
+
+        def sort_nodes(nodes: list[dict]) -> None:
+            nodes.sort(
+                key=lambda node: (
+                    0 if node.get("is_dir") else 1,
+                    str(node.get("name", "")).lower(),
+                    str(node.get("name", "")),
+                )
+            )
+            for node in nodes:
+                if node.get("is_dir"):
+                    sort_nodes(node.get("children") or [])
+
+        sort_nodes(tree)
+        return tree
 
     def play_hwl(
-        self, path, channel: str = "A", loop: bool = True, amp_scale: float = 1.0
+        self,
+        path,
+        loop: bool = True,
+        amp_scale: float = 1.0,
+        both: bool = True,
+        channel: str = "A",
     ) -> bool:
-        """Play an HWL file as the channel's ambient wave.
+        """Play an HWL file as ambient waves, stereo by default.
+
+        HWL is stereo: with ``both=True`` the file is loaded once and its left
+        side plays on channel A while its right side plays on channel B. With
+        ``both=False`` only the left side plays on ``channel`` (default A),
+        which keeps the old single-channel behaviour; ``channel`` is ignored
+        when ``both=True`` because the stereo pair is always A/B.
 
         Returns ``False`` when the file is missing/invalid or no Coyote is
         connected, so a module can react instead of silently doing nothing.
@@ -203,11 +287,20 @@ class ModuleApp:
         if data is None:
             return False
         try:
-            waveform = hwl.to_waveform(data, amp_scale=amp_scale, loop=loop)
+            left = hwl.to_waveform(data, "left", amp_scale=amp_scale, loop=loop)
+            right = (
+                hwl.to_waveform(data, "right", amp_scale=amp_scale, loop=loop)
+                if both
+                else None
+            )
         except ValueError as error:
             self.log(f"play_hwl: {error}")
             return False
-        self.play_ambient(waveform, channel, loop)
+        if both:
+            self.play_ambient(left, "A", loop)
+            self.play_ambient(right, "B", loop)
+        else:
+            self.play_ambient(left, channel, loop)
         return True
 
     # -------------------------------------------------------------- таймеры

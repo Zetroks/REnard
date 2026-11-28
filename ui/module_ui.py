@@ -1615,6 +1615,10 @@ class ModuleFactories:
         """Scrollable column: canvas + inner frame + vertical scrollbar."""
         return self._add(ModuleScroll(self.body, height=height, engine=self.engine))
 
+    def file_tree(self, tree, on_file=None) -> "FileTree":
+        """Collapsible file tree over the nested ``tree`` structure."""
+        return self._add(FileTree(self.body, tree, on_file=on_file))
+
 
 class Pill(ttk.Frame):
     """Переключатель из нескольких вариантов."""
@@ -1802,6 +1806,320 @@ class ModuleScroll(ttk.Frame, ModuleFactories):
         self._widgets.clear()
         self.canvas.configure(scrollregion=(0, 0, 0, 0))
         self.canvas.yview_moveto(0.0)
+
+
+class FileTree(ModuleScroll):
+    """Collapsible file tree in a dark, scrollable viewport.
+
+    ``tree`` is a nested list of dicts::
+
+        {"name": "Folder", "path": "C:/files", "is_dir": True,
+         "children": [...]}
+        {"name": "file.hwl", "path": "C:/files/file.hwl", "is_dir": False}
+
+    Directories render as a ``▸``/``▾`` row and toggle their children when
+    clicked; files render with an icon (``♪`` for ``.hwl``) and call
+    ``sandbox.guard(on_file)(path)``. Only the root level is built up front and
+    a directory builds its children on the first expansion, so a library with
+    thousands of files stays responsive.
+
+    The scrollable viewport is the same one ``ModuleScroll`` uses: a canvas,
+    an inner frame and a vertical scrollbar, with the mouse wheel scrolling the
+    tree. ``nodes()`` maps every built path to its clickable row widget for
+    tests, while ``expand(path)`` / ``collapse(path)`` drive the tree
+    programmatically and ``refresh(tree)`` replaces the data.
+    """
+
+    WHEEL_UNITS = 3
+    INDENT = 14
+    ARROW_CLOSED = "▸"
+    ARROW_OPEN = "▾"
+    FILE_ICONS = {".hwl": "♪"}
+    DEFAULT_ICON = "▫"
+
+    def __init__(self, parent, tree, on_file=None) -> None:
+        super().__init__(parent, height=240)
+        self.on_file = sandbox.guard(on_file)
+        self._tree_data: list[dict] = []
+        self._index: dict[str, dict] = {}
+        self._nodes: dict[str, tk.Frame] = {}
+        self._wrappers: dict[str, tk.Frame] = {}
+        self._containers: dict[str, tk.Frame] = {}
+        self._arrows: dict[str, tk.Label] = {}
+        self._labels: dict[str, tk.Label] = {}
+        self._expanded: set[str] = set()
+        self._built: set[str] = set()
+        self._built_children: set[str] = set()
+        self.refresh(tree)
+
+    # ------------------------------------------------------------------ данные
+    def refresh(self, tree) -> None:
+        """Replace the data and rebuild the visible root level."""
+        for child in list(self.inner.winfo_children()):
+            child.destroy()
+        self._tree_data = []
+        self._index.clear()
+        self._nodes.clear()
+        self._wrappers.clear()
+        self._containers.clear()
+        self._arrows.clear()
+        self._labels.clear()
+        self._expanded.clear()
+        self._built.clear()
+        self._built_children.clear()
+        self._tree_data = self._index_tree(tree, None, 0)
+        for record in self._tree_data:
+            self._build_node(record)
+        self.canvas.yview_moveto(0.0)
+        self._update_scrollregion()
+        # The canvas may not have its final width yet (the window is often
+        # still being built); fix the geometry on the next idle pass.
+        self.after_idle(self._update_scrollregion)
+
+    def _index_tree(self, nodes, parent: Optional[str], depth: int) -> list[dict]:
+        """Flatten the nested dicts into records linked by parent path."""
+        records: list[dict] = []
+        if not isinstance(nodes, (list, tuple)):
+            return records
+        for raw in nodes:
+            if not isinstance(raw, dict):
+                continue
+            path = str(raw.get("path") or raw.get("name") or "")
+            if not path or path in self._index:
+                continue
+            name = str(raw.get("name") or path.replace("\\", "/").rsplit("/", 1)[-1])
+            is_dir = bool(raw.get("is_dir", bool(raw.get("children"))))
+            record = {
+                "name": name,
+                "path": path,
+                "is_dir": is_dir,
+                "children": [],
+                "parent": parent,
+                "depth": depth,
+            }
+            self._index[path] = record
+            if is_dir:
+                record["children"] = self._index_tree(
+                    raw.get("children") or [], path, depth + 1
+                )
+            records.append(record)
+        return records
+
+    # ------------------------------------------------------------------- строки
+    def _build_node(self, record: dict) -> None:
+        """Create one clickable row (and, for a directory, its child frame)."""
+        path = record["path"]
+        if path in self._built:
+            return
+        parent = record["parent"]
+        if parent is None:
+            container = self.inner
+        else:
+            container = self._containers.get(parent)
+            if container is None:
+                return
+        wrapper = tk.Frame(container, bg=DARK["bg"])
+        wrapper.pack(fill="x")
+        row = tk.Frame(wrapper, bg=DARK["bg"], cursor="hand2")
+        row.pack(
+            fill="x", padx=(int(record["depth"]) * self.INDENT + 2, 4), pady=1
+        )
+        arrow_text = self.ARROW_CLOSED if record["is_dir"] else self._icon(record["name"])
+        arrow = tk.Label(
+            row,
+            text=arrow_text,
+            width=2,
+            anchor="center",
+            bg=DARK["bg"],
+            fg=DARK["muted"],
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        arrow.pack(side="left")
+        label = tk.Label(
+            row,
+            text=record["name"],
+            anchor="w",
+            bg=DARK["bg"],
+            fg=DARK["fg"],
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        label.pack(side="left", fill="x", expand=True)
+        for widget in (row, arrow, label):
+            widget.bind("<Button-1>", lambda _event, p=path: self._click(p))
+        self._bind_wheel(row)
+
+        self._wrappers[path] = wrapper
+        self._nodes[path] = row
+        self._arrows[path] = arrow
+        self._labels[path] = label
+        self._built.add(path)
+        if record["is_dir"]:
+            self._containers[path] = tk.Frame(wrapper, bg=DARK["bg"])
+
+    def _icon(self, name: str) -> str:
+        suffix = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        return self.FILE_ICONS.get(suffix, self.DEFAULT_ICON)
+
+    def _click(self, path: str) -> None:
+        record = self._index.get(path)
+        if record is None:
+            return
+        if record["is_dir"]:
+            self._toggle(path)
+        elif self.on_file is not None:
+            self.on_file(path)
+
+    # --------------------------------------------------------------- раскрытие
+    def _toggle(self, path: str) -> None:
+        if path in self._expanded:
+            self.collapse(path)
+        else:
+            self.expand(path)
+
+    def expand(self, path: str) -> None:
+        """Expand a directory, creating and packing its direct children."""
+        record = self._index.get(path)
+        if record is None or not record["is_dir"]:
+            return
+        for ancestor in self._ancestors(path):
+            if ancestor["is_dir"]:
+                self._expand_only(ancestor["path"])
+        self._expand_only(path)
+        self._update_scrollregion()
+
+    def collapse(self, path: str) -> None:
+        """Hide a directory and drop its built descendants from ``nodes()``."""
+        record = self._index.get(path)
+        if record is None or not record["is_dir"]:
+            return
+        self._expanded.discard(path)
+        self._set_arrow(path, False)
+        container = self._containers.get(path)
+        if container is not None:
+            container.pack_forget()
+        for child in record["children"]:
+            self._destroy_node(child["path"])
+        self._built_children.discard(path)
+        self._update_scrollregion()
+
+    def _expand_only(self, path: str) -> None:
+        record = self._index.get(path)
+        if record is None or not record["is_dir"]:
+            return
+        if not self._ensure_node(path):
+            return
+        if path not in self._expanded:
+            self._expanded.add(path)
+            self._set_arrow(path, True)
+            self._build_children(path)
+        container = self._containers.get(path)
+        if container is not None and container.winfo_manager() != "pack":
+            container.pack(fill="x")
+
+    def _ensure_node(self, path: str) -> bool:
+        """Make sure ``path`` and all its ancestors have row widgets."""
+        if path in self._built:
+            return True
+        record = self._index.get(path)
+        if record is None:
+            return False
+        parent = record["parent"]
+        if parent is None:
+            return False
+        if not self._ensure_node(parent):
+            return False
+        if parent not in self._built_children:
+            self._build_children(parent)
+        if path not in self._built:
+            self._build_node(record)
+        return path in self._built
+
+    def _build_children(self, path: str) -> None:
+        if path in self._built_children:
+            return
+        record = self._index.get(path)
+        container = self._containers.get(path)
+        if record is None or container is None:
+            return
+        for child in record["children"]:
+            self._build_node(child)
+        self._built_children.add(path)
+
+    def _destroy_node(self, path: str) -> None:
+        record = self._index.get(path)
+        if record is None:
+            return
+        for child in record["children"]:
+            self._destroy_node(child["path"])
+        wrapper = self._wrappers.pop(path, None)
+        if wrapper is not None:
+            try:
+                wrapper.destroy()
+            except tk.TclError:
+                pass
+        self._nodes.pop(path, None)
+        self._containers.pop(path, None)
+        self._arrows.pop(path, None)
+        self._labels.pop(path, None)
+        self._built.discard(path)
+        self._expanded.discard(path)
+        self._built_children.discard(path)
+
+    def _set_arrow(self, path: str, expanded: bool) -> None:
+        arrow = self._arrows.get(path)
+        if arrow is not None:
+            arrow.configure(
+                text=self.ARROW_OPEN if expanded else self.ARROW_CLOSED
+            )
+
+    def _ancestors(self, path: str) -> list[dict]:
+        """Parent records from the root down to the parent of ``path``."""
+        chain: list[dict] = []
+        record = self._index.get(path)
+        parent = record["parent"] if record is not None else None
+        while parent is not None:
+            record = self._index.get(parent)
+            if record is None:
+                break
+            chain.append(record)
+            parent = record["parent"]
+        chain.reverse()
+        return chain
+
+    # --------------------------------------------------------------- публичное
+    def nodes(self) -> dict[str, tk.Frame]:
+        """Built path -> clickable row widget (collapsed subtrees are dropped).
+
+        Geometry is flushed first so the rows are clickable immediately, even
+        when the window has not been mapped yet (as in the smoke tests).
+        """
+        self._update_scrollregion()
+        return dict(self._nodes)
+
+    def is_expanded(self, path: str) -> bool:
+        return path in self._expanded
+
+    def _update_scrollregion(self) -> None:
+        try:
+            width = self.canvas.winfo_width()
+            if width <= 1:
+                # The window is still being built (or is not mapped, as in
+                # tests): give the rows a usable width until the canvas is
+                # configured for real.
+                width = 400
+            self.inner.configure(width=width)
+            self.canvas.itemconfigure(self._window, width=width)
+            self.inner.update_idletasks()
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def _on_canvas_configure(self, event) -> None:
+        """Keep the inner frame as wide as the viewport and refresh geometry."""
+        super()._on_canvas_configure(event)
+        self._update_scrollregion()
 
 
 class ModuleWindow(tk.Toplevel, ModuleFactories):

@@ -25,7 +25,7 @@ if VENDOR.is_dir():
 from engine import ModuleApp, Waveform  # noqa: E402
 from engine import hwl, sandbox  # noqa: E402
 from ui.main_window import apply_dark_theme  # noqa: E402
-from ui.module_ui import ModuleWindow  # noqa: E402
+from ui.module_ui import FileTree, ModuleWindow  # noqa: E402
 
 FAILURES: list[str] = []
 
@@ -36,6 +36,17 @@ def check(name: str, condition: bool, detail: str = "") -> None:
     else:
         print(f"  FAIL  {name} {detail}")
         FAILURES.append(name)
+
+
+def row_texts(row) -> list[str]:
+    """Text labels of a FileTree row, for the tree widget checks."""
+    texts: list[str] = []
+    for child in row.winfo_children():
+        try:
+            texts.append(str(child.cget("text")))
+        except tk.TclError:
+            pass
+    return texts
 
 
 def write_hwl(path: Path, records, extra: bytes = b"", header: bytes = hwl.HEADER) -> None:
@@ -157,6 +168,23 @@ class FakeGroup:
         self.widgets.append(widget)
         return widget
 
+    def file_tree(self, tree, on_file=None) -> "FakeFileTree":
+        widget = FakeFileTree(tree, on_file)
+        self.widgets.append(widget)
+        return widget
+
+
+class FakeFileTree:
+    """Stand-in for ``ui.module_ui.FileTree`` in the fake window."""
+
+    def __init__(self, tree, on_file=None) -> None:
+        self.data = tree
+        self.on_file = on_file
+
+    def activate(self, path) -> None:
+        if self.on_file is not None:
+            self.on_file(path)
+
 
 class FakeWindow(FakeGroup):
     def __init__(self, title: str = "", size: tuple[int, int] = (0, 0)) -> None:
@@ -190,16 +218,25 @@ class FakeApp:
     def hwl_files(self) -> list[Path]:
         return list(self.files)
 
+    def hwl_tree(self, folder=None) -> list[dict]:
+        self.tree_folder = folder
+        if not self.files:
+            return []
+        return [
+            {"name": path.name, "path": str(path), "is_dir": False}
+            for path in self.files
+        ]
+
     def load_hwl(self, path):
         try:
             return hwl.load(Path(path))
         except (OSError, ValueError):
             return None
 
-    def hwl_frame(self, data, index: int, *, amp_scale: float = 1.0):
+    def hwl_frame(self, data, index: int, side: str = "left", *, amp_scale: float = 1.0):
         if data is None or index < 0 or index >= data.frame_count:
             return None
-        return hwl.frame_values(data, index, amp_scale=amp_scale)
+        return hwl.frame_values(data, index, side, amp_scale=amp_scale)
 
     def append_waveform(self, freqs, ints, channel: str = "A") -> bool:
         frame = (tuple(freqs), tuple(ints), channel)
@@ -208,10 +245,10 @@ class FakeApp:
         return True
 
     def pending_frames(self, channel: str = "A") -> int:
-        return len(self.queue)
+        return sum(1 for frame in self.queue if frame[2] == channel)
 
     def clear_waveform(self, channel: str = "A") -> None:
-        self.queue.clear()
+        self.queue = [frame for frame in self.queue if frame[2] != channel]
 
     def log(self, message: str) -> None:
         self.logs.append(message)
@@ -227,6 +264,7 @@ def module_class():
 def main() -> int:
     temp_files: list[Path] = []
     scan_dir = ROOT / ".tmp_hwl_scan"
+    tree_dir = ROOT / ".tmp_hwl_tree"
 
     try:
         main_file = ROOT / ".tmp_hwl_smoke.hwl"
@@ -238,6 +276,7 @@ def main() -> int:
         fields_file = ROOT / ".tmp_hwl_fields.hwl"
         play_file = ROOT / ".tmp_hwl_play.hwl"
         second_file = ROOT / ".tmp_hwl_second.hwl"
+        stereo_file = ROOT / ".tmp_hwl_stereo.hwl"
         temp_files.extend(
             [
                 main_file,
@@ -249,6 +288,7 @@ def main() -> int:
                 fields_file,
                 play_file,
                 second_file,
+                stereo_file,
             ]
         )
 
@@ -269,6 +309,7 @@ def main() -> int:
         write_hwl(fields_file, [(0.25, 0.5, 0.75, 1.0)])
         write_hwl(play_file, main_records)
         write_hwl(second_file, [(0.5, 0.5, 0.5, 0.5)] * 12)
+        write_hwl(stereo_file, [(0.2, 0.8, 0.2, 0.8)] * 5)
 
         print("1) Загрузка HWL и заголовок")
         data = hwl.load(main_file)
@@ -320,6 +361,53 @@ def main() -> int:
         freqs, ints = hwl.frame_values(data, 1)
         check("последний кадр добит тишиной", freqs == (18, 10, 10, 10), str(freqs))
         check("тишина: интенсивность 0", ints == (75, 0, 0, 0), str(ints))
+
+        print("2b) Стерео: левая и правая стороны дают разные данные")
+        stereo = hwl.load(stereo_file)
+        left_freqs, left_ints = hwl.frame_values(stereo, 0, side="left")
+        right_freqs, right_ints = hwl.frame_values(stereo, 0, side="right")
+        check("левый канал: амплитуда 0.2 -> 20", left_ints == (20, 20, 20, 20), str(left_ints))
+        check("правый канал: амплитуда 0.8 -> 80", right_ints == (80, 80, 80, 80), str(right_ints))
+        check(
+            "частота правого канала из right_freq",
+            right_freqs == (hwl.freq_code(0.8),) * 4,
+            str(right_freqs),
+        )
+        check(
+            "частота левого канала из left_freq",
+            left_freqs == (hwl.freq_code(0.2),) * 4,
+            str(left_freqs),
+        )
+        check("частоты сторон различаются", left_freqs != right_freqs, str((left_freqs, right_freqs)))
+        check("стороны дают разные кадры", (left_freqs, left_ints) != (right_freqs, right_ints))
+        check(
+            "left по умолчанию",
+            hwl.frame_values(stereo, 0) == (left_freqs, left_ints),
+            str(hwl.frame_values(stereo, 0)),
+        )
+        try:
+            hwl.frame_values(stereo, 0, side="center")
+            check("неизвестная сторона отклонена", False)
+        except ValueError:
+            check("неизвестная сторона отклонена", True)
+
+        left_wave = hwl.to_waveform(stereo, side="left")
+        right_wave = hwl.to_waveform(stereo, side="right")
+        check("to_waveform слева: левые значения", left_wave.frames[0].ints == left_ints)
+        check(
+            "to_waveform справа: правые значения",
+            right_wave.frames[0].ints == right_ints
+            and right_wave.frames[0].freqs == right_freqs,
+            str(right_wave.frames[0]),
+        )
+        check(
+            "to_waveform справа отличается от левой",
+            right_wave.frames[0] != left_wave.frames[0],
+        )
+        check(
+            "to_waveform без side — левая",
+            hwl.to_waveform(stereo).frames[0] == left_wave.frames[0],
+        )
 
         print("3) Формула периода и интенсивности")
         check("v=0 -> 10 Гц -> период 100", hwl.freq_code(0.0) == 100, str(hwl.freq_code(0.0)))
@@ -393,31 +481,64 @@ def main() -> int:
         )
         check("отсутствующая папка -> пусто", hwl.scan(ROOT / ".tmp_hwl_no_folder") == [])
 
-        print("5) ModuleApp.play_hwl")
+        print("5) ModuleApp.play_hwl — стерео на A и B")
         engine = FakeEngine(FakeCoyote())
         app = ModuleApp(engine)
         check(
+            "hwl_frame по умолчанию — левая сторона",
+            app.hwl_frame(stereo, 0) == (left_freqs, left_ints),
+            str(app.hwl_frame(stereo, 0)),
+        )
+        check(
+            "hwl_frame side=right",
+            app.hwl_frame(stereo_file.name, 0, side="right") == (right_freqs, right_ints),
+            str(app.hwl_frame(stereo_file.name, 0, side="right")),
+        )
+        check("hwl_frame вне диапазона -> None", app.hwl_frame(stereo, 99) is None)
+        check(
             "относительный путь играет",
-            app.play_hwl(play_file.name, channel="B", loop=False) is True,
+            app.play_hwl(stereo_file.name, loop=False) is True,
             str(engine.logs[-1:]),
         )
-        played, channel, loop = engine.coyote.calls[-1]
-        check("ambient получил Waveform", isinstance(played, Waveform))
-        check("канал B", channel == "B", str(channel))
-        check("loop=False", loop is False)
-        check("2 кадра в ambient", len(played) == 2, str(len(played)))
+        check("два вызова play_ambient", len(engine.coyote.calls) == 2, str(engine.coyote.calls))
+        left_ambient, left_channel, left_loop = engine.coyote.calls[0]
+        right_ambient, right_channel, right_loop = engine.coyote.calls[1]
+        check("ambient получил Waveform", isinstance(left_ambient, Waveform) and isinstance(right_ambient, Waveform))
+        check("левый канал на A", left_channel == "A", str(left_channel))
+        check("правый канал на B", right_channel == "B", str(right_channel))
+        check("loop=False передан обоим", left_loop is False and right_loop is False)
+        check("2 кадра в каждой волне", len(left_ambient) == 2 and len(right_ambient) == 2, str((len(left_ambient), len(right_ambient))))
+        check("левая волна — левые амплитуды", left_ambient.frames[0].ints == (20, 20, 20, 20), str(left_ambient.frames[0].ints))
+        check("правая волна — правые амплитуды", right_ambient.frames[0].ints == (80, 80, 80, 80), str(right_ambient.frames[0].ints))
+        check("левая и правая волны различаются", left_ambient.frames != right_ambient.frames)
+
+        single_engine = FakeEngine(FakeCoyote())
+        check(
+            "both=False играет",
+            ModuleApp(single_engine).play_hwl(stereo_file.name, both=False) is True,
+        )
+        check("both=False: один вызов", len(single_engine.coyote.calls) == 1, str(single_engine.coyote.calls))
+        single_wave, single_channel, _single_loop = single_engine.coyote.calls[0]
+        check("both=False: канал A", single_channel == "A", str(single_channel))
+        check("both=False: левая сторона", single_wave.frames[0].ints == (20, 20, 20, 20), str(single_wave.frames[0].ints))
 
         check("нет файла -> False", app.play_hwl("no_such_file.hwl") is False)
         check("ошибка в логе", any("hwl" in line for line in engine.logs), str(engine.logs[-1:]))
         check("плохой файл -> False", app.play_hwl(bad_file.name) is False)
+        check("пустой HWL -> False", app.play_hwl(empty_file.name) is False)
 
         scaled_engine = FakeEngine(FakeCoyote())
-        ModuleApp(scaled_engine).play_hwl(play_file.name, amp_scale=0.5)
-        scaled_waveform = scaled_engine.coyote.calls[-1][0]
-        check("amp_scale у play_hwl", scaled_waveform.frames[0].ints[0] == 50, str(scaled_waveform.frames[0].ints))
+        ModuleApp(scaled_engine).play_hwl(stereo_file.name, amp_scale=0.5)
+        scaled_left, scaled_right = (call[0] for call in scaled_engine.coyote.calls)
+        check(
+            "amp_scale в обеих волнах",
+            scaled_left.frames[0].ints == (10, 10, 10, 10)
+            and scaled_right.frames[0].ints == (40, 40, 40, 40),
+            str((scaled_left.frames[0].ints, scaled_right.frames[0].ints)),
+        )
 
         no_coyote = FakeEngine(None)
-        check("без Coyote -> False", ModuleApp(no_coyote).play_hwl(play_file.name) is False)
+        check("без Coyote -> False", ModuleApp(no_coyote).play_hwl(stereo_file.name) is False)
 
         print("6) Демо-модуль в песочнице")
         module_path, module = module_class()
@@ -460,9 +581,18 @@ def main() -> int:
         check("прогресс 100%", float(module.progress.value) == 100.0, str(module.progress.value))
         check("очередь очищена", demo.queue == [], str(demo.queue))
         check("статус finished", module.status.cget("text") == "finished", module.status.cget("text"))
-        check("кадров отправлено", len(demo.appended) == 3, str(len(demo.appended)))
-        expected = ((18, 18, 18, 18), (50, 50, 50, 50), "A")
-        check("кадры по формуле HWL", all(frame == expected for frame in demo.appended), str(demo.appended[:1]))
+        check("кадров отправлено (оба канала)", len(demo.appended) == 6, str(len(demo.appended)))
+        check(
+            "каналы чередуются A/B",
+            [frame[2] for frame in demo.appended] == ["A", "B", "A", "B", "A", "B"],
+            str([frame[2] for frame in demo.appended]),
+        )
+        expected = ((18, 18, 18, 18), (50, 50, 50, 50))
+        check(
+            "кадры по формуле HWL",
+            all(frame[:2] == expected for frame in demo.appended),
+            str(demo.appended[:1]),
+        )
 
         module._on_play()
         module._on_stop()
@@ -525,11 +655,291 @@ def main() -> int:
                 str(board_widget.canvas.cget("yscrollcommand")) != "",
                 str(board_widget.canvas.cget("yscrollcommand")),
             )
+
+            print("7b) FileTree: корень, раскрытие, сворачивание, клик")
+            clicked: list[str] = []
+            file_tree_data = [
+                {
+                    "name": "Folder",
+                    "path": "Folder",
+                    "is_dir": True,
+                    "children": [
+                        {"name": "a.hwl", "path": "Folder/a.hwl", "is_dir": False},
+                        {
+                            "name": "Sub",
+                            "path": "Folder/Sub",
+                            "is_dir": True,
+                            "children": [
+                                {
+                                    "name": "b.hwl",
+                                    "path": "Folder/Sub/b.hwl",
+                                    "is_dir": False,
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {"name": "Root.hwl", "path": "Root.hwl", "is_dir": False},
+            ]
+            file_tree = window.file_tree(
+                file_tree_data, on_file=lambda path: clicked.append(path)
+            )
+            window.update()
+            check("FileTree создан", isinstance(file_tree, FileTree), type(file_tree).__name__)
+            check(
+                "только корневые строки",
+                set(file_tree.nodes()) == {"Folder", "Root.hwl"},
+                str(sorted(file_tree.nodes())),
+            )
+            check(
+                "папка: стрелка и имя",
+                row_texts(file_tree.nodes()["Folder"]) == ["▸", "Folder"],
+                str(row_texts(file_tree.nodes()["Folder"])),
+            )
+            check(
+                "файл .hwl: иконка и имя",
+                row_texts(file_tree.nodes()["Root.hwl"]) == ["♪", "Root.hwl"],
+                str(row_texts(file_tree.nodes()["Root.hwl"])),
+            )
+            check("вложенные скрыты", "Folder/a.hwl" not in file_tree.nodes())
+
+            file_tree.nodes()["Folder"].event_generate("<Button-1>")
+            window.update()
+            check(
+                "клик по папке раскрыл детей",
+                {"Folder/a.hwl", "Folder/Sub"} <= set(file_tree.nodes()),
+                str(sorted(file_tree.nodes())),
+            )
+            check(
+                "стрелка стала ▾",
+                row_texts(file_tree.nodes()["Folder"]) == ["▾", "Folder"],
+                str(row_texts(file_tree.nodes()["Folder"])),
+            )
+            check("is_expanded", file_tree.is_expanded("Folder"))
+            check(
+                "вложенная папка осталась закрытой",
+                "Folder/Sub/b.hwl" not in file_tree.nodes(),
+            )
+
+            file_tree.expand("Folder/Sub")
+            window.update()
+            check(
+                "expand вложенной папки",
+                "Folder/Sub/b.hwl" in file_tree.nodes(),
+                str(sorted(file_tree.nodes())),
+            )
+            file_tree.collapse("Folder/Sub")
+            window.update()
+            check(
+                "collapse вложенной папки",
+                "Folder/Sub/b.hwl" not in file_tree.nodes(),
+                str(sorted(file_tree.nodes())),
+            )
+
+            clicked.clear()
+            file_tree.nodes()["Folder/a.hwl"].event_generate("<Button-1>")
+            window.update()
+            check("клик по файлу зовёт on_file", clicked == ["Folder/a.hwl"], str(clicked))
+
+            file_tree.nodes()["Folder"].event_generate("<Button-1>")
+            window.update()
+            check(
+                "повторный клик свернул папку",
+                "Folder/a.hwl" not in file_tree.nodes()
+                and "Folder/Sub" not in file_tree.nodes(),
+                str(sorted(file_tree.nodes())),
+            )
+            check(
+                "стрелка снова ▸",
+                row_texts(file_tree.nodes()["Folder"]) == ["▸", "Folder"],
+                str(row_texts(file_tree.nodes()["Folder"])),
+            )
+
+            file_tree.expand("Folder/Sub")
+            window.update()
+            check(
+                "expand глубокого пути раскрывает предков",
+                file_tree.is_expanded("Folder")
+                and file_tree.is_expanded("Folder/Sub")
+                and "Folder/Sub/b.hwl" in file_tree.nodes(),
+                str(sorted(file_tree.nodes())),
+            )
+            check("колесо мыши привязано к FileTree", bool(file_tree.canvas.bind("<MouseWheel>")))
+            check(
+                "scrollbar FileTree вертикальный",
+                str(file_tree.scrollbar.cget("orient")) == "vertical",
+                str(file_tree.scrollbar.cget("orient")),
+            )
+
+            file_tree.refresh(
+                [{"name": "Other.hwl", "path": "Other.hwl", "is_dir": False}]
+            )
+            window.update()
+            check(
+                "refresh заменяет дерево",
+                set(file_tree.nodes()) == {"Other.hwl"},
+                str(sorted(file_tree.nodes())),
+            )
         finally:
             window.close()
             root.destroy()
 
-        print("8) Реальная библиотека HWL (v2 Yin)")
+        print("8) ModuleApp.hwl_tree: вложенные папки и файлы")
+        tree_dir.mkdir(parents=True, exist_ok=True)
+        for relative in (
+            "Alpha/b.hwl",
+            "Alpha/A.hwl",
+            "beta/B.hwl",
+            "beta/inner/c.hwl",
+            "Root.hwl",
+        ):
+            target = tree_dir / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_hwl(target, [(0.2, 0.8, 0.2, 0.8)])
+        (tree_dir / "note.txt").write_text("not a wave", encoding="utf-8")
+
+        tree_app = ModuleApp(FakeEngine())
+        nested = tree_app.hwl_tree(tree_dir)
+        check("корень: две папки и файл", len(nested) == 3, str([node["name"] for node in nested]))
+        check(
+            "папки раньше файлов",
+            [node["is_dir"] for node in nested] == [True, True, False],
+            str([node["is_dir"] for node in nested]),
+        )
+        check(
+            "корень отсортирован без учёта регистра",
+            [node["name"] for node in nested] == ["Alpha", "beta", "Root.hwl"],
+            str([node["name"] for node in nested]),
+        )
+        alpha = nested[0]
+        check(
+            "Alpha: два файла по алфавиту",
+            [node["name"] for node in alpha["children"]] == ["A.hwl", "b.hwl"],
+            str([node["name"] for node in alpha["children"]]),
+        )
+        check("у файла нет children", "children" not in alpha["children"][0])
+        beta = nested[1]
+        check(
+            "beta: папка inner раньше файла",
+            [node["name"] for node in beta["children"]] == ["inner", "B.hwl"],
+            str([node["name"] for node in beta["children"]]),
+        )
+        inner = beta["children"][0]
+        check("inner — вложенная папка", inner["is_dir"] is True)
+        check(
+            "inner содержит c.hwl",
+            [node["name"] for node in inner["children"]] == ["c.hwl"],
+            str([node["name"] for node in inner["children"]]),
+        )
+        check(
+            "пути узлов ведут на диск",
+            Path(nested[2]["path"]).is_file()
+            and Path(alpha["path"]).is_dir()
+            and Path(inner["children"][0]["path"]).is_file(),
+            str(nested[2]["path"]),
+        )
+        check(
+            "относительная папка",
+            [node["name"] for node in tree_app.hwl_tree(tree_dir.name)]
+            == ["Alpha", "beta", "Root.hwl"],
+            str([node["name"] for node in tree_app.hwl_tree(tree_dir.name)]),
+        )
+        check("несуществующая папка -> пусто", tree_app.hwl_tree(ROOT / ".tmp_hwl_no_tree") == [])
+        default_tree = tree_app.hwl_tree()
+        check("hwl_tree() по умолчанию не пуст", len(default_tree) > 0, str(len(default_tree)))
+
+        print("9) Демо hwl_tree в песочнице")
+        tree_module_path = ROOT / "user_logic" / "hwl_tree.py"
+        tree_namespace = sandbox.build_namespace(
+            tree_module_path, tree_module_path.read_text(encoding="utf-8")
+        )
+        tree_module = sandbox.find_module(tree_namespace, tree_module_path)
+        check("класс HwlTree найден", type(tree_module).__name__ == "HwlTree", type(tree_module).__name__)
+
+        tree_demo = FakeApp([stereo_file], coyote=SimpleNamespace(connected=True))
+        tree_module.init(tree_demo)
+        check(
+            "окно 760x620",
+            tree_demo.windows[0].size == (760, 620),
+            str(tree_demo.windows[0].size),
+        )
+        check("заголовок HWL tree", tree_demo.windows[0].title == "HWL tree", tree_demo.windows[0].title)
+        check("раскладка column", tree_demo.windows[0].layout_mode == "column", tree_demo.windows[0].layout_mode)
+        check("hwl_tree() вызван без папки", tree_demo.tree_folder is None)
+        check(
+            "file_tree получил дерево",
+            isinstance(tree_module.tree, FakeFileTree) and bool(tree_module.tree.data),
+            type(tree_module.tree).__name__,
+        )
+        check("file_tree получил on_file", tree_module.tree.on_file is not None)
+
+        tree_module.tree.activate(str(stereo_file))
+        check("клик выбрал файл", tree_module.selected == str(stereo_file), str(tree_module.selected))
+        check("клик сразу запустил", tree_module.playing is True)
+        check(
+            "файл загружен",
+            tree_module.data is not None and tree_module.total_frames == 2,
+            str(tree_module.total_frames),
+        )
+        check("статус playing", tree_module.status.cget("text") == "playing", tree_module.status.cget("text"))
+        check("имя файла в подписи", tree_module.filename.cget("text") == stereo_file.name, tree_module.filename.cget("text"))
+
+        for _ in range(20):
+            tree_module.tick(tree_demo, 20.0)
+            tree_demo.queue.clear()
+        check("дерево-плеер закончил", tree_module.playing is False)
+        check("прогресс 100%", float(tree_module.progress.value) == 100.0, str(tree_module.progress.value))
+        check("статус finished", tree_module.status.cget("text") == "finished", tree_module.status.cget("text"))
+        check(
+            "оба канала отправлены",
+            [frame[2] for frame in tree_demo.appended] == ["A", "B", "A", "B"],
+            str([frame[2] for frame in tree_demo.appended]),
+        )
+        check(
+            "левые 20, правые 80",
+            [frame[1][0] for frame in tree_demo.appended] == [20, 80, 20, 80],
+            str([frame[1] for frame in tree_demo.appended]),
+        )
+
+        tree_module._on_play()
+        check("Play снова с нуля", tree_module.playing is True and tree_module.index == 0)
+        tree_module.tick(tree_demo, 20.0)
+        tree_demo.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "A"))
+        tree_demo.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "B"))
+        tree_module._on_stop()
+        check("Stop чистит оба канала", tree_demo.queue == [], str(tree_demo.queue))
+        check("Stop статус", tree_module.status.cget("text") == "stopped", tree_module.status.cget("text"))
+
+        lonely_tree = FakeApp([stereo_file], coyote=None)
+        lonely_tree_module = type(tree_module)()
+        lonely_tree_module.init(lonely_tree)
+        check(
+            "начальный статус ready",
+            lonely_tree_module.status.cget("text") == "ready",
+            lonely_tree_module.status.cget("text"),
+        )
+        lonely_tree_module._on_play()
+        check(
+            "Play без файла",
+            lonely_tree_module.status.cget("text") == "no file selected",
+            lonely_tree_module.status.cget("text"),
+        )
+        lonely_tree_module.tree.activate(str(stereo_file))
+        check(
+            "без Coyote -> not connected",
+            lonely_tree_module.status.cget("text") == "not connected",
+            lonely_tree_module.status.cget("text"),
+        )
+        for _ in range(5):
+            lonely_tree_module.tick(lonely_tree, 20.0)
+        check("без Coyote кадров нет", lonely_tree.appended == [], str(lonely_tree.appended))
+        check(
+            "без Coyote статус держится",
+            lonely_tree_module.status.cget("text") == "not connected",
+            lonely_tree_module.status.cget("text"),
+        )
+
+        print("10) Реальная библиотека HWL (v2 Yin)")
         library = ROOT / "HWL (v2 Yin)"
         if not library.is_dir():
             check("библиотека HWL отсутствует — пропуск", True)
@@ -546,6 +956,7 @@ def main() -> int:
         for path in temp_files:
             path.unlink(missing_ok=True)
         shutil.rmtree(scan_dir, ignore_errors=True)
+        shutil.rmtree(tree_dir, ignore_errors=True)
 
     print()
     if FAILURES:
