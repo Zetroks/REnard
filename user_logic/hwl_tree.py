@@ -43,19 +43,28 @@ class HwlTree(Module):
         self.window = app.window("HWL tree", (760, 620))
         self.window.layout("column")
 
-        controls = self.window.group("", layout="row")
-        controls.button("Play", on_click=self._on_play)
-        controls.button("Stop", on_click=self._on_stop)
-        self.progress = controls.progress(length=400, maximum=100)
-
-        info = self.window.group("", layout="row")
-        self.current = info.label("current: 0:00 / 0:00")
-        self.filename = info.label("no file selected")
-        self.status = info.label("ready")
+        # Compact two-row header: transport+clock, then the muted file line.
+        header = self.window.group("", layout="column", compact=True)
+        controls = header.group("", layout="row", compact=True)
+        controls.button("Play", on_click=self._on_play, width=4, compact=True)
+        controls.button("Stop", on_click=self._on_stop, width=4, compact=True)
+        self.progress = controls.progress(
+            length=220, maximum=100, on_seek=self._seek
+        )
+        self.current = controls.label(
+            "current: 0:00 / 0:00", font=("Segoe UI", 9)
+        )
+        self.status = controls.label("ready", font=("Segoe UI", 9), muted=True)
+        self.filename = header.label(
+            "no file selected", font=("Segoe UI", 9), muted=True
+        )
+        self.window.add_row(header, weight=0)
 
         self.tree = self.window.file_tree(
             app.hwl_tree(), on_file=self._select_and_play
         )
+        # The tree is the expanding row and takes every spare pixel.
+        self.window.add_row(self.tree, weight=1)
         # Alias for modules/tests that prefer the widget name over "tree".
         self.file_tree = self.tree
         app.log("hwl_tree ready")
@@ -127,6 +136,32 @@ class HwlTree(Module):
         self.progress.configure(value=0)
         self._refresh_ui()
         self._set_status("stopped")
+
+    # ------------------------------------------------------------------- seek
+    def _seek(self, fraction):
+        """Jump to ``fraction`` (0..1) and keep playing/paused as it was.
+
+        The old frames are dropped from both channels, so a running file
+        continues from the new position on the very next tick.
+        """
+        if self.data is None or self.total_frames <= 0:
+            self.progress.configure(value=0)
+            return
+        fraction = max(0.0, min(1.0, float(fraction)))
+        self.index = min(
+            self.total_frames, max(0, int(fraction * self.total_frames))
+        )
+        self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
+        self._ui_accum = 0.0
+        self._refresh_ui()
+        if self.playing:
+            if self.app.coyote is None:
+                self._set_status("not connected")
+            else:
+                self._set_status("playing")
+        else:
+            self._set_status("paused")
 
     # -------------------------------------------------------------------- tick
     def tick(self, app, dt_ms: float):

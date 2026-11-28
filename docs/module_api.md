@@ -194,12 +194,24 @@ win.layout("grid")        # "grid" (default, square grid) | "column" | "row" | "
 `win.free(widget, x, y, w, h)` places a widget in fractions of the window (0…1) and
 switches the window to free mode.
 
+In `column` mode rows share the height equally by default. After creating a widget,
+`win.add_row(widget, weight=0)` overrides its row weight: `weight=0` keeps a compact
+header at its natural height, `weight=1` makes a file tree or board take all remaining
+space. A widget added by a factory is not duplicated.
+
+```python
+win.layout("column")
+header = win.group("", compact=True)
+win.add_row(header, weight=0)
+win.add_row(win.file_tree(app.hwl_tree()), weight=1)
+```
+
 ### 5.2 Widgets
 
 | Method | What it gives |
 |---|---|
 | `win.touchpad(caption, on_enter, on_leave, on_touch, on_release)` | pad reporting coordinates 0…1 |
-| `win.button(text, on_click, on_press, on_release)` | button |
+| `win.button(text, on_click, on_press, on_release, width=None, compact=False)` | button |
 | `win.field(caption, value, minimum, maximum, step, on_change)` | LCD counter with a caption (alias `win.lcd`) |
 | `win.slider(caption, value, minimum, maximum, step, decimals, on_change)` | smooth control |
 | `win.bar(caption, value, maximum)` | indicator bar, `set()` / `get()` |
@@ -207,12 +219,13 @@ switches the window to free mode.
 | `win.paw_selector(caption, on_change)` | pick one PawPrint by colour |
 | `win.paw_calibrator(caption, on_change)` | two-position angle calibration panel |
 | `win.paw_hull_calibrator(caption, on_change)` | two-position 3D convex-hull calibration panel |
-| `win.label(text)` | text row |
+| `win.label(text, **style)` | text row; `muted=True`, custom `font=...` |
 | `win.canvas(height=70)` | empty dark canvas for custom drawing |
-| `win.progress(length=400, maximum=100)` | determinate progress bar, `configure(value=...)` |
+| `win.progress(length=400, maximum=100, on_seek=None, on_seek_done=None)` | determinate progress bar; click/drag to seek, `set(value)`, `seek(fraction)`, `fraction` |
 | `win.scroll(height=280)` | scrollable column with the same factories inside |
 | `win.file_tree(tree, on_file=None)` | collapsible, scrollable file tree; see 5.10 |
-| `win.group(caption, layout="column")` | container with the same factories inside |
+| `win.group(caption, layout="column", compact=False)` | container with the same factories inside |
+| `win.add_row(widget, weight=0)` | explicit grid row weight in `column` mode |
 | `win.layout(mode)` | rebuild the layout |
 | `win.free(widget, x, y, w, h)` | manual placement in fractions 0…1 |
 | `win.on_close(callback)` / `win.close()` / `win.closed()` | window close handling |
@@ -231,7 +244,7 @@ A button calls `on_click` on release inside it, and `on_press` / `on_release` on
 actual press and release. A field has `field.get()` and `field.set(value, notify=False)`;
 `on_change(value)` fires when the value changes.
 
-### 5.5 Slider, bar and pill
+### 5.5 Slider, bar, pill and progress
 
 A slider has `slider.get()` and `slider.set(value, notify=False)`; the value is rounded by
 `step` and formatted with `decimals` places, and one wheel notch is one step.
@@ -239,6 +252,19 @@ A slider has `slider.get()` and `slider.set(value, notify=False)`; the value is 
 A bar has `bar.set(value)` and `bar.get()`.
 
 A pill has `pill.get()` and `pill.set(value, notify=False)`.
+
+A progress bar is seekable when callbacks are supplied:
+
+```python
+progress = win.progress(400, 100, on_seek=lambda fraction: seek(fraction))
+```
+
+`on_seek(fraction)` fires on a click and on every drag step while the button is held;
+`on_seek_done(fraction)` fires on release. Both receive a position in 0…1, and the bar
+updates its own value live during the drag. `progress.set(value)` accepts 0…100,
+`progress.seek(fraction)` moves the bar programmatically and `progress.fraction` returns
+the current 0…1 position. Without callbacks the widget is an ordinary progress bar and
+modules that only call `progress.configure(value=...)` keep working.
 
 ### 5.6 PawPrint selector
 

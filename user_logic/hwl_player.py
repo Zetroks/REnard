@@ -45,18 +45,26 @@ class HwlPlayer(Module):
         self.window = app.window("HWL player", (720, 560))
         self.window.layout("column")
 
-        top = self.window.group("", layout="column")
-        controls = top.group("", layout="row")
-        controls.button("Play", on_click=self._on_play)
-        controls.button("Stop", on_click=self._on_stop)
-        self.progress = controls.progress(length=400, maximum=100)
-
-        info = top.group("", layout="row")
-        self.current = info.label("current: 0:00 / 0:00")
-        self.filename = info.label("no file selected")
-        self.status = info.label("ready")
+        # One compact transport line and one muted file line; the board below
+        # takes all remaining height.
+        header = self.window.group("", layout="column", compact=True)
+        controls = header.group("", layout="row", compact=True)
+        controls.button("Play", on_click=self._on_play, width=4, compact=True)
+        controls.button("Stop", on_click=self._on_stop, width=4, compact=True)
+        self.progress = controls.progress(
+            length=220, maximum=100, on_seek=self._seek
+        )
+        self.current = controls.label(
+            "current: 0:00 / 0:00", font=("Segoe UI", 9)
+        )
+        self.status = controls.label("ready", font=("Segoe UI", 9), muted=True)
+        self.filename = header.label(
+            "no file selected", font=("Segoe UI", 9), muted=True
+        )
+        self.window.add_row(header, weight=0)
 
         self.board = self.window.scroll(height=360)
+        self.window.add_row(self.board, weight=1)
         self._load_files()
         app.log("hwl_player ready")
 
@@ -143,6 +151,32 @@ class HwlPlayer(Module):
         self.progress.configure(value=0)
         self._refresh_ui()
         self._set_status("stopped")
+
+    # ------------------------------------------------------------------- seek
+    def _seek(self, fraction):
+        """Jump to ``fraction`` (0..1) of the file and keep the current mode.
+
+        Both live queues are cleared first, so playback (when it was running)
+        resumes from the new frame immediately instead of draining old frames.
+        """
+        if self.data is None or self.total_frames <= 0:
+            self.progress.configure(value=0)
+            return
+        fraction = max(0.0, min(1.0, float(fraction)))
+        self.index = min(
+            self.total_frames, max(0, int(fraction * self.total_frames))
+        )
+        self.app.clear_waveform(self.CHANNEL)
+        self.app.clear_waveform(self.CHANNEL_B)
+        self._ui_accum = 0.0
+        self._refresh_ui()
+        if self.playing:
+            if self.app.coyote is None:
+                self._set_status("not connected")
+            else:
+                self._set_status("playing")
+        else:
+            self._set_status("paused")
 
     # -------------------------------------------------------------------- tick
     def tick(self, app, dt_ms: float):

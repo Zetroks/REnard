@@ -87,17 +87,50 @@ class FakeLabel:
 
 
 class FakeProgress:
-    def __init__(self, length: int = 400, maximum: float = 100) -> None:
+    def __init__(
+        self,
+        length: int = 400,
+        maximum: float = 100,
+        on_seek=None,
+        on_seek_done=None,
+    ) -> None:
         self.length = length
         self.maximum = maximum
         self.value = 0
+        self._fraction = 0.0
+        self.on_seek = on_seek
+        self.on_seek_done = on_seek_done
 
     def configure(self, **kwargs) -> None:
         for key, value in kwargs.items():
             setattr(self, key, value)
+            if key == "value":
+                try:
+                    self._fraction = float(value) / float(self.maximum or 100)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    pass
 
     def cget(self, key):
         return getattr(self, key, "")
+
+    @property
+    def fraction(self) -> float:
+        return max(0.0, min(1.0, self._fraction))
+
+    def set(self, value: float) -> None:
+        self.configure(value=max(0.0, min(100.0, float(value))))
+
+    def seek(self, fraction: float) -> None:
+        """Simulate a click/drag on the real seekable progressbar."""
+        self._fraction = max(0.0, min(1.0, float(fraction)))
+        self.value = self._fraction * float(self.maximum or 100)
+        if self.on_seek is not None:
+            self.on_seek(self._fraction)
+
+    def release(self, fraction: float) -> None:
+        self.seek(fraction)
+        if self.on_seek_done is not None:
+            self.on_seek_done(self.fraction)
 
 
 class FakeButton:
@@ -140,15 +173,18 @@ class FakeScroll:
 
 
 class FakeGroup:
-    def __init__(self) -> None:
+    def __init__(self, compact: bool = False) -> None:
         self.widgets: list = []
         self.layout_mode = "column"
+        self.compact = compact
 
     def layout(self, mode: str = "column") -> None:
         self.layout_mode = mode
 
-    def group(self, caption: str = "", layout: str = "column") -> "FakeGroup":
-        widget = FakeGroup()
+    def group(
+        self, caption: str = "", layout: str = "column", compact: bool = False
+    ) -> "FakeGroup":
+        widget = FakeGroup(compact)
         widget.layout(layout)
         self.widgets.append(widget)
         return widget
@@ -158,13 +194,20 @@ class FakeGroup:
         self.widgets.append(widget)
         return widget
 
-    def progress(self, length: int = 400, maximum: float = 100) -> FakeProgress:
-        widget = FakeProgress(length, maximum)
+    def progress(
+        self,
+        length: int = 400,
+        maximum: float = 100,
+        on_seek=None,
+        on_seek_done=None,
+    ) -> FakeProgress:
+        widget = FakeProgress(length, maximum, on_seek, on_seek_done)
         self.widgets.append(widget)
         return widget
 
-    def label(self, text: str) -> FakeLabel:
+    def label(self, text: str, **kwargs) -> FakeLabel:
         widget = FakeLabel(text)
+        widget.configure(**kwargs)
         self.widgets.append(widget)
         return widget
 
@@ -192,10 +235,18 @@ class FakeWindow(FakeGroup):
         self.title = title
         self.size = size
         self.layout_mode = "grid"
+        self.row_weights: dict[object, int] = {}
 
     def scroll(self, height: int = 280) -> FakeScroll:
         widget = FakeScroll()
         self.widgets.append(widget)
+        return widget
+
+    def add_row(self, widget, weight: int = 0):
+        """Mirror ModuleWindow.add_row for the layout assertions."""
+        if widget not in self.widgets:
+            self.widgets.append(widget)
+        self.row_weights[widget] = max(0, int(weight))
         return widget
 
 
@@ -277,6 +328,7 @@ def main() -> int:
         play_file = ROOT / ".tmp_hwl_play.hwl"
         second_file = ROOT / ".tmp_hwl_second.hwl"
         stereo_file = ROOT / ".tmp_hwl_stereo.hwl"
+        seek_file = ROOT / ".tmp_hwl_seek.hwl"
         temp_files.extend(
             [
                 main_file,
@@ -289,6 +341,7 @@ def main() -> int:
                 play_file,
                 second_file,
                 stereo_file,
+                seek_file,
             ]
         )
 
@@ -309,6 +362,8 @@ def main() -> int:
         write_hwl(fields_file, [(0.25, 0.5, 0.75, 1.0)])
         write_hwl(play_file, main_records)
         write_hwl(second_file, [(0.5, 0.5, 0.5, 0.5)] * 12)
+        # 400 pulses = 100 frames = 10 s: long enough to see seeks in the clock.
+        write_hwl(seek_file, [(0.5, 0.5, 0.5, 0.5)] * 400)
         write_hwl(stereo_file, [(0.2, 0.8, 0.2, 0.8)] * 5)
 
         print("1) Загрузка HWL и заголовок")
@@ -627,6 +682,81 @@ def main() -> int:
         )
         many_module.shutdown(many)
 
+        print("6d) Перемотка HWL player: раскладка, seek, пауза")
+        player_window = demo.windows[0]
+        player_header = player_window.widgets[0]
+        check(
+            "шапка плеера weight 0",
+            player_window.row_weights.get(player_header) == 0,
+            str(player_window.row_weights),
+        )
+        check(
+            "доска плеера weight 1",
+            player_window.row_weights.get(module.board) == 1,
+            str(player_window.row_weights),
+        )
+
+        seek_app = FakeApp([seek_file], coyote=SimpleNamespace(connected=True))
+        seek_module = type(module)()
+        seek_module.init(seek_app)
+        check(
+            "on_seek проброшен",
+            seek_module.progress.on_seek is not None,
+            str(seek_module.progress.on_seek),
+        )
+        seek_module._on_play()
+        seek_app.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "A"))
+        seek_app.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "B"))
+        seek_module.progress.seek(0.5)
+        check("seek 50%: индекс", seek_module.index == 50, str(seek_module.index))
+        check("seek 50%: очереди очищены", seek_app.queue == [], str(seek_app.queue))
+        check("seek 50%: не остановил play", seek_module.playing is True)
+        check(
+            "seek 50%: часы",
+            seek_module.current.cget("text") == "current: 0:05 / 0:10",
+            seek_module.current.cget("text"),
+        )
+        check(
+            "seek 50%: прогресс",
+            abs(float(seek_module.progress.value) - 50.0) < 1e-6,
+            str(seek_module.progress.value),
+        )
+        before_seek_tick = len(seek_app.appended)
+        seek_module.tick(seek_app, 20.0)
+        check(
+            "seek 50%: играет дальше",
+            seek_module.playing is True
+            and len(seek_app.appended) > before_seek_tick
+            and seek_module.index > 50,
+            str((seek_module.playing, seek_module.index)),
+        )
+
+        seek_module._on_stop()
+        seek_module.progress.seek(0.25)
+        check(
+            "seek на паузе: индекс",
+            seek_module.playing is False and seek_module.index == 25,
+            str((seek_module.playing, seek_module.index)),
+        )
+        check("seek на паузе: статус", seek_module.status.cget("text") == "paused", seek_module.status.cget("text"))
+        check(
+            "seek на паузе: часы",
+            seek_module.current.cget("text") == "current: 0:02 / 0:10",
+            seek_module.current.cget("text"),
+        )
+        check(
+            "seek на паузе: прогресс",
+            abs(float(seek_module.progress.value) - 25.0) < 1e-6,
+            str(seek_module.progress.value),
+        )
+        seek_module.progress.seek(1.0)
+        check(
+            "seek зажимается к концу",
+            seek_module.index == seek_module.total_frames,
+            str(seek_module.index),
+        )
+        seek_module.shutdown(seek_app)
+
         print("7) Виджеты окна: progressbar и прокрутка")
         root = tk.Tk()
         root.withdraw()
@@ -639,6 +769,23 @@ def main() -> int:
             board_widget = window.scroll(height=200)
             inner = window.group("outer").group("inner")
             inner_button = board_widget.button("file", on_click=lambda: None)
+            compact_button = window.button("Go", width=4, compact=True)
+            compact_group = window.group("", layout="row", compact=True)
+            compact_group.button("Play", width=4, compact=True)
+            compact_group.progress(
+                length=120, maximum=100, on_seek=lambda _fraction: None
+            )
+            check(
+                "compact button width",
+                int(compact_button.button.cget("width")) == 4,
+                str(compact_button.button.cget("width")),
+            )
+            check(
+                "compact button style",
+                "Compact" in str(compact_button.button.cget("style")),
+                str(compact_button.button.cget("style")),
+            )
+            check("compact group", compact_group._compact is True)
             check("progressbar length 400", int(bar.cget("length")) == 400, str(bar.cget("length")))
             check("progressbar determinate", str(bar.cget("mode")) == "determinate", str(bar.cget("mode")))
             check("вложенная группа", type(inner).__name__ == "ModuleGroup", type(inner).__name__)
@@ -655,6 +802,108 @@ def main() -> int:
                 str(board_widget.canvas.cget("yscrollcommand")) != "",
                 str(board_widget.canvas.cget("yscrollcommand")),
             )
+
+            print("7a) Перемотка прогрессбара мышью")
+            bar.set(50)
+            check(
+                "set(50) ставит половину",
+                abs(float(bar.cget("value")) - 50.0) < 1e-6
+                and abs(bar.fraction - 0.5) < 1e-6,
+                str((bar.cget("value"), bar.fraction)),
+            )
+            bar.configure(value=0)
+
+            seeks: list[float] = []
+            seek_dones: list[float] = []
+            seek_bar = window.progress(
+                length=200,
+                maximum=100,
+                on_seek=seeks.append,
+                on_seek_done=seek_dones.append,
+            )
+            window.update()
+            seek_width = seek_bar.winfo_width()
+            if seek_width <= 1:
+                seek_width = int(float(seek_bar.cget("length")))
+            seek_bar.event_generate("<Button-1>", x=int(seek_width * 0.25))
+            window.update()
+            check(
+                "клик на 25% зовёт on_seek",
+                bool(seeks) and abs(seeks[-1] - 0.25) < 0.02,
+                str(seeks),
+            )
+            check(
+                "клик на 25% двигает значение",
+                abs(float(seek_bar.cget("value")) - 25.0) < 2.0,
+                str(seek_bar.cget("value")),
+            )
+            check(
+                "fraction после клика",
+                abs(seek_bar.fraction - 0.25) < 0.02,
+                str(seek_bar.fraction),
+            )
+
+            seek_bar.event_generate("<B1-Motion>", x=int(seek_width * 0.75))
+            window.update()
+            check(
+                "перетаскивание на 75%",
+                len(seeks) >= 2 and abs(seeks[-1] - 0.75) < 0.02,
+                str(seeks),
+            )
+            check(
+                "значение следует за мышью",
+                abs(float(seek_bar.cget("value")) - 75.0) < 2.0,
+                str(seek_bar.cget("value")),
+            )
+
+            seek_bar.event_generate("<ButtonRelease-1>", x=int(seek_width * 0.75))
+            window.update()
+            check(
+                "release зовёт on_seek_done",
+                bool(seek_dones) and abs(seek_dones[-1] - 0.75) < 0.02,
+                str(seek_dones),
+            )
+            seek_bar.seek(0.5)
+            check(
+                "программный seek(0.5)",
+                abs(seek_bar.fraction - 0.5) < 1e-6
+                and abs(seeks[-1] - 0.5) < 1e-6,
+                str((seek_bar.fraction, seeks[-1])),
+            )
+
+            print("7a2) add_row: компактная шапка и растущее дерево")
+            layout_window = ModuleWindow(SimpleNamespace(), "weights", (360, 300))
+            layout_window.withdraw()
+            try:
+                layout_window.layout("column")
+                header = layout_window.group("", compact=True)
+                weight_tree = layout_window.file_tree(
+                    [{"name": "a.hwl", "path": "a.hwl", "is_dir": False}]
+                )
+                layout_window.add_row(header, weight=0)
+                layout_window.add_row(weight_tree, weight=1)
+                layout_window.update_idletasks()
+                check(
+                    "add_row не дублирует виджет",
+                    len(layout_window._widgets) == 2,
+                    str(len(layout_window._widgets)),
+                )
+                check(
+                    "шапка: weight 0",
+                    int(layout_window.body.grid_rowconfigure(0, "weight")) == 0,
+                    str(layout_window.body.grid_rowconfigure(0, "weight")),
+                )
+                check(
+                    "дерево: weight 1",
+                    int(layout_window.body.grid_rowconfigure(1, "weight")) == 1,
+                    str(layout_window.body.grid_rowconfigure(1, "weight")),
+                )
+                # Tk on Windows needs one realized row before a withdrawn
+                # window with a FileTree is destroyed, so click a row first.
+                weight_tree.nodes()["a.hwl"].event_generate("<Button-1>")
+                layout_window.update()
+            finally:
+                layout_window.close()
 
             print("7b) FileTree: корень, раскрытие, сворачивание, клик")
             clicked: list[str] = []
@@ -872,6 +1121,18 @@ def main() -> int:
             type(tree_module.tree).__name__,
         )
         check("file_tree получил on_file", tree_module.tree.on_file is not None)
+        tree_window = tree_demo.windows[0]
+        tree_header = tree_window.widgets[0]
+        check(
+            "шапка дерева weight 0",
+            tree_window.row_weights.get(tree_header) == 0,
+            str(tree_window.row_weights),
+        )
+        check(
+            "дерево weight 1",
+            tree_window.row_weights.get(tree_module.tree) == 1,
+            str(tree_window.row_weights),
+        )
 
         tree_module.tree.activate(str(stereo_file))
         check("клик выбрал файл", tree_module.selected == str(stereo_file), str(tree_module.selected))
@@ -909,6 +1170,61 @@ def main() -> int:
         tree_module._on_stop()
         check("Stop чистит оба канала", tree_demo.queue == [], str(tree_demo.queue))
         check("Stop статус", tree_module.status.cget("text") == "stopped", tree_module.status.cget("text"))
+
+        print("9b) Перемотка HWL tree")
+        tree_seek_app = FakeApp([seek_file], coyote=SimpleNamespace(connected=True))
+        tree_seek_module = type(tree_module)()
+        tree_seek_module.init(tree_seek_app)
+        tree_seek_module.tree.activate(str(seek_file))
+        check("дерево: файл играет", tree_seek_module.playing is True)
+        tree_seek_app.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "A"))
+        tree_seek_app.queue.append(((10, 10, 10, 10), (0, 0, 0, 0), "B"))
+        tree_seek_module.progress.seek(0.75)
+        check(
+            "дерево: seek 75% индекс",
+            tree_seek_module.index == 75,
+            str(tree_seek_module.index),
+        )
+        check(
+            "дерево: seek чистит оба канала",
+            tree_seek_app.queue == [],
+            str(tree_seek_app.queue),
+        )
+        check("дерево: seek не остановил play", tree_seek_module.playing is True)
+        check(
+            "дерево: часы после seek",
+            tree_seek_module.current.cget("text") == "current: 0:07 / 0:10",
+            tree_seek_module.current.cget("text"),
+        )
+        check(
+            "дерево: прогресс после seek",
+            abs(float(tree_seek_module.progress.value) - 75.0) < 1e-6,
+            str(tree_seek_module.progress.value),
+        )
+        before_tree_tick = len(tree_seek_app.appended)
+        tree_seek_module.tick(tree_seek_app, 20.0)
+        check(
+            "дерево: играет с новой позиции",
+            tree_seek_module.playing is True
+            and len(tree_seek_app.appended) > before_tree_tick
+            and tree_seek_module.index > 75,
+            str((tree_seek_module.playing, tree_seek_module.index)),
+        )
+        tree_seek_module._on_stop()
+        tree_seek_module.progress.seek(0.5)
+        check(
+            "дерево: seek на паузе",
+            tree_seek_module.playing is False
+            and tree_seek_module.index == 50
+            and tree_seek_module.status.cget("text") == "paused",
+            str((tree_seek_module.playing, tree_seek_module.index, tree_seek_module.status.cget("text"))),
+        )
+        check(
+            "дерево: часы на паузе",
+            tree_seek_module.current.cget("text") == "current: 0:05 / 0:10",
+            tree_seek_module.current.cget("text"),
+        )
+        tree_seek_module.shutdown(tree_seek_app)
 
         lonely_tree = FakeApp([stereo_file], coyote=None)
         lonely_tree_module = type(tree_module)()

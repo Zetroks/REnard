@@ -134,12 +134,23 @@ class ModuleButton(ttk.Frame):
         on_click: Optional[Callable[[], None]] = None,
         on_press: Optional[Callable[[], None]] = None,
         on_release: Optional[Callable[[], None]] = None,
+        width: Optional[int] = None,
+        compact: bool = False,
     ) -> None:
         super().__init__(parent)
         on_click = sandbox.guard(on_click)
         on_press = sandbox.guard(on_press)
         on_release = sandbox.guard(on_release)
-        self.button = ttk.Button(self, text=text, command=on_click)
+        options = {}
+        if width is not None:
+            options["width"] = int(width)
+        if compact:
+            # ttk buttons take their font from a style, not from -font.
+            ttk.Style(self).configure(
+                "Compact.TButton", font=("Segoe UI", 9), padding=(3, 1)
+            )
+            options["style"] = "Compact.TButton"
+        self.button = ttk.Button(self, text=text, command=on_click, **options)
         self.button.pack(fill="both", expand=True)
         if on_press is not None:
             self.button.bind("<ButtonPress-1>", lambda _event: on_press())
@@ -1543,6 +1554,82 @@ class HullCalibrator(ttk.Frame):
         super().destroy()
 
 
+class SeekableProgressbar(ttk.Progressbar):
+    """Determinate progressbar that can be clicked and dragged to seek.
+
+    It behaves like a normal ``ttk.Progressbar`` for modules that only call
+    ``configure(value=...)``, and additionally reports a position in 0..1
+    through ``on_seek(fraction)`` (press and every drag step) and
+    ``on_seek_done(fraction)`` (release). ``set(value)`` accepts the usual
+    0..100 percentage, ``seek(fraction)`` drives the widget programmatically
+    and ``fraction`` exposes the current position as 0..1.
+    """
+
+    def __init__(
+        self,
+        parent,
+        length: int = 400,
+        maximum: float = 100,
+        on_seek: Optional[Callable[[float], None]] = None,
+        on_seek_done: Optional[Callable[[float], None]] = None,
+    ) -> None:
+        super().__init__(
+            parent, length=length, maximum=maximum, mode="determinate"
+        )
+        self.on_seek = sandbox.guard(on_seek)
+        self.on_seek_done = sandbox.guard(on_seek_done)
+        self._dragging = False
+        self.bind("<Button-1>", self._on_seek_press, add="+")
+        self.bind("<B1-Motion>", self._on_seek_drag, add="+")
+        self.bind("<ButtonRelease-1>", self._on_seek_release, add="+")
+
+    # ------------------------------------------------------------------ seeking
+    @property
+    def fraction(self) -> float:
+        maximum = float(self.cget("maximum")) or 100.0
+        return max(0.0, min(1.0, float(self.cget("value")) / maximum))
+
+    def set(self, value: float) -> None:
+        """Set the bar from a 0..100 percentage (like ``configure(value=…)``)."""
+        percent = max(0.0, min(100.0, float(value)))
+        maximum = float(self.cget("maximum")) or 100.0
+        self.configure(value=percent * maximum / 100.0)
+
+    def seek(self, fraction: float, notify: bool = True) -> None:
+        """Move the bar to ``fraction`` (0..1), optionally calling ``on_seek``."""
+        fraction = max(0.0, min(1.0, float(fraction)))
+        maximum = float(self.cget("maximum")) or 100.0
+        self.configure(value=fraction * maximum)
+        if notify and self.on_seek is not None:
+            self.on_seek(fraction)
+
+    def _fraction_at(self, x: float, width: Optional[int] = None) -> float:
+        if width is None:
+            width = self.winfo_width()
+        if width <= 1:
+            # Unmapped widget (or tests): fall back to the requested length.
+            width = int(float(self.cget("length")) or 1)
+        return max(0.0, min(1.0, float(x) / max(1, width)))
+
+    def _on_seek_press(self, event) -> None:
+        self._dragging = True
+        self.seek(self._fraction_at(event.x))
+
+    def _on_seek_drag(self, event) -> None:
+        if not self._dragging:
+            return
+        self.seek(self._fraction_at(event.x))
+
+    def _on_seek_release(self, event) -> None:
+        if not self._dragging:
+            return
+        self._dragging = False
+        fraction = self._fraction_at(event.x)
+        self.seek(fraction, notify=False)
+        if self.on_seek_done is not None:
+            self.on_seek_done(fraction)
+
+
 class ModuleFactories:
     """Фабрики виджетов, общие для окна и групп."""
 
@@ -1583,14 +1670,25 @@ class ModuleFactories:
             HullCalibrator(self.body, engine=self.engine, caption=caption, **kwargs)
         )
 
-    def group(self, caption: str = "", layout: str = "column") -> "ModuleGroup":
+    def group(
+        self, caption: str = "", layout: str = "column", compact: bool = False
+    ) -> "ModuleGroup":
         """Container with the same factories, one cell in the parent layout."""
         return self._add(
-            ModuleGroup(self.body, caption=caption, engine=self.engine, layout=layout)
+            ModuleGroup(
+                self.body,
+                caption=caption,
+                engine=self.engine,
+                layout=layout,
+                compact=compact,
+            )
         )
 
-    def label(self, text: str) -> ttk.Label:
-        return self._add(ttk.Label(self.body, text=text))
+    def label(self, text: str, **kwargs) -> ttk.Label:
+        """Text row; ``muted=True`` renders it in the dim caption colour."""
+        if kwargs.pop("muted", False):
+            kwargs.setdefault("foreground", DARK["muted"])
+        return self._add(ttk.Label(self.body, text=text, **kwargs))
 
     def canvas(self, height: int = 70) -> tk.Canvas:
         """Пустой тёмный холст для своей графики (без импорта tkinter в модуле)."""
@@ -1604,10 +1702,24 @@ class ModuleFactories:
         )
         return self._add(widget)
 
-    def progress(self, length: int = 400, maximum: float = 100) -> ttk.Progressbar:
-        """Determinate progress bar, e.g. for playback position."""
-        widget = ttk.Progressbar(
-            self.body, length=length, maximum=maximum, mode="determinate"
+    def progress(
+        self,
+        length: int = 400,
+        maximum: float = 100,
+        on_seek: Optional[Callable[[float], None]] = None,
+        on_seek_done: Optional[Callable[[float], None]] = None,
+    ) -> SeekableProgressbar:
+        """Seekable determinate progress bar, e.g. for playback position.
+
+        Without callbacks it is an ordinary progressbar; with ``on_seek`` a
+        click or drag on the bar reports its position in 0..1.
+        """
+        widget = SeekableProgressbar(
+            self.body,
+            length=length,
+            maximum=maximum,
+            on_seek=on_seek,
+            on_seek_done=on_seek_done,
         )
         return self._add(widget)
 
@@ -1692,17 +1804,20 @@ class ModuleGroup(tk.Frame, ModuleFactories):
         caption: str = "",
         engine=None,
         layout: str = "column",
+        compact: bool = False,
     ) -> None:
+        padding = 2 if compact else 4
         super().__init__(
             parent,
             bg=DARK["bg"],
             highlightbackground=DARK["border"],
             highlightthickness=1,
             bd=0,
-            padx=4,
-            pady=4,
+            padx=padding,
+            pady=padding,
         )
         self.engine = engine
+        self._compact = bool(compact)
         if caption:
             ttk.Label(self, text=caption, foreground=DARK["muted"]).pack(anchor="w")
         self.body = ttk.Frame(self)
@@ -1733,10 +1848,22 @@ class ModuleGroup(tk.Frame, ModuleFactories):
             widget.pack_forget()
         if self._layout == "row":
             for widget in self._widgets:
-                widget.pack(side="left", fill="both", expand=True, padx=2, pady=2)
+                if self._compact:
+                    # Compact rows keep labels/buttons at their natural width
+                    # and let a progressbar take the remaining space.
+                    widget.pack(
+                        side="left",
+                        fill="x",
+                        expand=isinstance(widget, ttk.Progressbar),
+                        padx=1,
+                        pady=0,
+                    )
+                else:
+                    widget.pack(side="left", fill="both", expand=True, padx=2, pady=2)
         else:
             for widget in self._widgets:
-                widget.pack(fill="x", padx=2, pady=2)
+                pad = 1 if self._compact else 2
+                widget.pack(fill="x", padx=pad, pady=pad)
 
 
 class ModuleScroll(ttk.Frame, ModuleFactories):
@@ -2155,6 +2282,7 @@ class ModuleWindow(tk.Toplevel, ModuleFactories):
         style.configure("TGroup.TFrame", background=DARK["bg"], bordercolor=DARK["border"])
 
         self._widgets: list[tk.Widget] = []
+        self._row_weights: dict[tk.Widget, int] = {}
         self._layout = "grid"
         self._free_mode = False
         self._closed = False
@@ -2162,9 +2290,31 @@ class ModuleWindow(tk.Toplevel, ModuleFactories):
         self.protocol("WM_DELETE_WINDOW", self.close)
 
     # --------------------------------------------------------------- группы
-    def group(self, caption: str = "", layout: str = "column") -> ModuleGroup:
-        widget = ModuleGroup(self.body, caption=caption, engine=self.engine, layout=layout)
+    def group(
+        self, caption: str = "", layout: str = "column", compact: bool = False
+    ) -> ModuleGroup:
+        widget = ModuleGroup(
+            self.body,
+            caption=caption,
+            engine=self.engine,
+            layout=layout,
+            compact=compact,
+        )
         self._add(widget)
+        return widget
+
+    def add_row(self, widget: tk.Widget, weight: int = 0) -> tk.Widget:
+        """Place a widget as a column row with an explicit grid row weight.
+
+        ``weight=0`` keeps a compact header at its natural height, ``weight=1``
+        makes a tree/board take all remaining vertical space. The widget may
+        already have been added through a factory; it is not duplicated.
+        """
+        if widget not in self._widgets:
+            self._widgets.append(widget)
+        self._row_weights[widget] = max(0, int(weight))
+        if not self._free_mode:
+            self._apply_layout()
         return widget
 
     # ----------------------------------------------------------- ручная сетка
@@ -2208,9 +2358,18 @@ class ModuleWindow(tk.Toplevel, ModuleFactories):
             return
 
         if self._layout == "column":
+            custom = bool(self._row_weights)
             for index, widget in enumerate(self._widgets):
-                self.body.rowconfigure(index, weight=1, uniform="module")
-                widget.grid(row=index, column=0, sticky="nsew", padx=3, pady=3)
+                if custom:
+                    # Explicit add_row() weights: compact headers stay at
+                    # their natural height while the last row takes the rest.
+                    self.body.rowconfigure(
+                        index, weight=self._row_weights.get(widget, 1), uniform=""
+                    )
+                    widget.grid(row=index, column=0, sticky="nsew", padx=3, pady=2)
+                else:
+                    self.body.rowconfigure(index, weight=1, uniform="module")
+                    widget.grid(row=index, column=0, sticky="nsew", padx=3, pady=3)
             self.body.columnconfigure(0, weight=1)
             return
 

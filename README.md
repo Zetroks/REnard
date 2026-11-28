@@ -44,7 +44,8 @@ own windows, a hardware-free simulator and a module sandbox.
   `app.play_hwl(...)` sends the left side to channel A and the right side to channel B.
   Browse the library in the collapsible **file tree** showcase
   (`user_logic/hwl_tree.py`), or use the scrollable file board in
-  `user_logic/hwl_player.py`, both with a progress bar and live stereo playback.
+  `user_logic/hwl_player.py`, both with a click-to-seek progress bar, a compact
+  transport header and live stereo playback; the file tree/board fills the window.
 - **Modules** — `Module` class with `init/tick/on_*/shutdown`, a module window
   (touchpad, buttons, LCD, sliders, bars, pills, groups, PawPrint picker, canvas),
   timers (`app.after` / `app.every`) and live frames (`app.append_waveform`).
