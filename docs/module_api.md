@@ -176,6 +176,8 @@ trigger already fired, it has to be turned off by the mode itself (`0x50` no-tri
 
 `app.window(...)` creates a separate `Toplevel` and returns it. Create it in `init`
 (that is the Tk thread). All windows are closed automatically when the session stops.
+Closing a window from the title bar stops the session (the module gets `shutdown`).
+The full widget catalogue with one-line descriptions is [Module UI](ui.md).
 
 ```python
 win = app.window("Calibration", (420, 420))
@@ -422,6 +424,7 @@ A temporary intensity change already exists — through `intensity_delta` on `pl
 ## See also
 
 - [Coyote 3.0 protocol](coyote_v3.md) — what `CoyoteDevice` sends over BLE.
+- [Module UI](ui.md) — the widget and layout catalogue for module windows.
 - [numpy frames](frames.md) — building live frames with `engine.Frame`.
 - [Waves and sensation](waves.md) — the waveform JSON format and what the numbers feel like.
 - [Module sandbox](sandbox.md) — the restrictions a module runs under.

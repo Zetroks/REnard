@@ -553,6 +553,17 @@ class Engine:
         # Если движок уже запущен — перезагружаем сессию на новом файле.
         self._restart_module()
 
+    def stop_user_module(self) -> None:
+        """Stop the running user module session; devices and engine stay on.
+
+        This is the public path used when the user closes a module window: the
+        module gets its ``shutdown`` call, its timers are cancelled and its
+        windows are closed without asking to stop the session again. The module
+        file stays selected, so the session can be started again.
+        """
+        self._stop_module()
+        self.notify_state()
+
     def _restart_module(self) -> None:
         self._stop_module()
         if not self.started or not self.user_module_path:

@@ -759,7 +759,7 @@ class DGMainWindow(tk.Tk):
 
     # ---------------------------------------------------------------- devices
     def _on_simulator(self) -> None:
-        """Окно виртуальных устройств."""
+        """Окно виртуальных устройств; открытие сразу включает симуляцию."""
         from .simulator_window import SimulatorWindow
 
         window = getattr(self, "simulator_window", None)
@@ -767,6 +767,8 @@ class DGMainWindow(tk.Tk):
             window.lift()
             window.focus_set()
             return
+        # SimulatorWindow enables the simulator in its constructor, so the
+        # window never opens in the disabled state.
         self.simulator_window = SimulatorWindow(self, self.engine)
 
     def _on_connect(self) -> None:

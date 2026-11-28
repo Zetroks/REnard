@@ -101,7 +101,7 @@ def main() -> int:
     check("pawprints убраны", not engine.pawprints, str(list(engine.pawprints)))
     check("флаг снят", engine.simulator_active is False)
 
-    print("7) Окно симулятора")
+    print("7) Окно симулятора включает симуляцию при открытии")
     import tkinter as tk
 
     from ui.main_window import apply_dark_theme
@@ -110,11 +110,12 @@ def main() -> int:
     root = tk.Tk()
     root.withdraw()
     apply_dark_theme(root)
-    window = SimulatorWindow(root, engine)
-    window.withdraw()
+    window = None
     try:
-        window._toggle()  # включить симуляцию
-        check("симуляция включена из окна", engine.simulator_active is True)
+        check("до открытия выключено", engine.simulator_active is False)
+        window = SimulatorWindow(root, engine)
+        window.withdraw()
+        check("окно сразу включило симулятор", engine.simulator_active is True)
         check("блок Coyote собран", "_coyote" in window._paw_blocks)
         check("блоки pawprint собраны", "pawprint-1" in window._paw_blocks)
 
@@ -150,12 +151,72 @@ def main() -> int:
         coyote_block.event_generate("<MouseWheel>", delta=-240)
         check("колесо: интенсивность -2", engine.coyote.intensity_a == 39, str(engine.coyote.intensity_a))
 
-        window._toggle()  # выключить
-        check("выключено из окна", engine.simulator_active is False)
+        # External stop: the window notices on the next poll and closes itself.
+        engine.disable_simulator()
+        window._poll()
+        check("внешний stop закрыл окно", window.closed and not window.winfo_exists())
+        after_close_error = ""
+        try:
+            window._poll()
+            window._draw_gizmo("pawprint-1")
+            window._set_intensity("A", 10)
+            window._toggle()
+        except Exception as error:  # noqa: BLE001
+            after_close_error = repr(error)
+        check("poll/draw после закрытия безопасны", after_close_error == "", after_close_error)
     finally:
-        window.destroy()
-        root.destroy()
+        try:
+            if window is not None:
+                window.destroy()
+        except Exception:  # noqa: BLE001
+            pass
         engine.stop()
+
+    print("8) Закрытие окна останавливает симулятор и сессию модуля")
+    module_engine = Engine()
+    module_window = None
+    close_window = None
+    try:
+        module_engine.start()
+        module_engine.set_user_module(str(ROOT / "user_logic" / "ui_demo.py"))
+        host = module_engine._module_host
+        check("сессия модуля загружена", host is not None and host.module is not None)
+        module_window = host.app.windows[0]
+        module_window.withdraw()
+
+        check("до окна симулятор выключен", module_engine.simulator_active is False)
+        close_window = SimulatorWindow(root, module_engine)
+        close_window.withdraw()
+        check("окно включило симулятор", module_engine.simulator_active is True)
+        check("модуль видит устройства", len(module_engine.pawprints) == 2, str(list(module_engine.pawprints)))
+
+        close_window.close()
+        check("окно закрыто", close_window.closed and not close_window.winfo_exists())
+        check("симулятор выключен", module_engine.simulator_active is False)
+        check("модуль остановлен", module_engine.module_name is None, str(module_engine.module_name))
+        check("окно модуля закрыто", module_window.closed)
+        after_close_error = ""
+        try:
+            close_window._poll()
+            close_window._draw_gizmo("pawprint-1")
+        except Exception as error:  # noqa: BLE001
+            after_close_error = repr(error)
+        check("после close нет TclError/AttributeError", after_close_error == "", after_close_error)
+    finally:
+        for widget in (module_window, close_window):
+            try:
+                if widget is not None:
+                    widget.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            module_engine.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001
+            pass
 
     print()
     if FAILURES:

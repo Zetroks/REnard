@@ -17,7 +17,7 @@ events arrive through `ModuleHost._call` — all of that also runs inside the sa
 
 | Question | Answer |
 |---|---|
-| What may a module import? | `math`, `cmath`, `random`, `json`, `re`, `time`, `statistics`, `itertools`, `functools`, `collections`, `dataclasses`, `typing`, `enum`, `string`, `numbers`, `decimal`, `fractions`, `operator`, `heapq`, `bisect`, `numpy`; from `engine` only `Module`, `Frame`, `Waveform`, `WaveFrame`, `FrameQueue`, `LedColor` |
+| What may a module import? | `math`, `cmath`, `random`, `json`, `re`, `time`, `statistics`, `itertools`, `functools`, `collections`, `dataclasses`, `typing`, `enum`, `string`, `numbers`, `decimal`, `fractions`, `operator`, `heapq`, `bisect`, `numpy`; from `engine` only `Module`, `Frame`, `Waveform`, `WaveFrame`, `FrameQueue`, `LedColor`, `Vec2`, `Vec3`, `clamp`, `lerp`, `lerp_clamped`, `inverse_lerp`, `map_range`, `smoothstep` |
 | What is blocked before the code runs? | imports outside the list, dangerous builtins, dunder attributes, `.format`/`.format_map`, numpy file helpers |
 | What is blocked while the code runs? | `os.*`, `subprocess.*`, `socket.*`, `ctypes.*`, `shutil.*`, `pickle.*`, `winreg.*`, `msvcrt.*`, `resource.*`, `pty.*`, `fcntl.*`, `sys.settrace/setprofile/_getframe/addaudithook`, `_thread.start_new_thread`, file writes, imports outside the list |
 | What kind of isolation is it? | in-process, thread-local; **not** a hard security boundary |
@@ -25,6 +25,8 @@ events arrive through `ModuleHost._call` — all of that also runs inside the sa
 ## 1. What a module may do
 
 - `from engine import Module, Frame, Waveform, WaveFrame, FrameQueue, LedColor`;
+- `from engine import Vec2, Vec3, clamp, lerp, lerp_clamped, inverse_lerp,
+  map_range, smoothstep` for coordinate and value math;
 - `import math, cmath, random, json, re, time, statistics, itertools, functools,
   collections, dataclasses, typing, enum, string, numbers, decimal, fractions,
   operator, heapq, bisect, numpy`;

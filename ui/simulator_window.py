@@ -10,7 +10,15 @@ from .widgets import bind_wheel
 
 
 class SimulatorWindow(tk.Toplevel):
-    """Управление виртуальными устройствами, когда железа нет."""
+    """Управление виртуальными устройствами, когда железа нет.
+
+    The window owns the simulator: opening it enables the simulator, closing it
+    stops the simulator and the running module session, and a simulator stopped
+    elsewhere (``engine.disable_simulator()``) makes the open window close on the
+    next poll instead of showing stale controls.
+    """
+
+    POLL_MS = 50
 
     def __init__(self, master, engine) -> None:
         super().__init__(master)
@@ -23,6 +31,7 @@ class SimulatorWindow(tk.Toplevel):
         self._scope_seq = -1
         self._paw_blocks: dict[str, dict] = {}
         self._poll_job = None
+        self._closed = False
 
         style = ttk.Style(self)
         style.configure("Sim.TLabelframe", background=DARK["bg"], bordercolor=DARK["border"])
@@ -42,18 +51,28 @@ class SimulatorWindow(tk.Toplevel):
         self.body = ttk.Frame(self, padding=(10, 0, 10, 10))
         self.body.pack(fill="both", expand=True)
 
+        # The window *is* the simulator UI: never open it in the disabled state.
+        if not self.engine.simulator_active:
+            self.engine.enable_simulator(2)
+
         self._build()
+        self.protocol("WM_DELETE_WINDOW", self.close)
         self._schedule_poll()
 
     # ------------------------------------------------------------------ сборка
     def _toggle(self) -> None:
+        """Enable the simulation or stop it by closing the window."""
+        if self._closed:
+            return
         if self.engine.simulator_active:
-            self.engine.disable_simulator()
-        else:
-            self.engine.enable_simulator(2)
+            self.close()
+            return
+        self.engine.enable_simulator(2)
         self._build()
 
     def _build(self) -> None:
+        if self._closed:
+            return
         for child in self.body.winfo_children():
             child.destroy()
         self._paw_blocks.clear()
@@ -62,10 +81,10 @@ class SimulatorWindow(tk.Toplevel):
         active = self.engine.simulator_active
         self.toggle_button.configure(text="Disable simulation" if active else "Enable simulation")
         self.status_var.set("enabled" if active else "disabled")
-        if not active:
+        if not active or self.engine.coyote is None:
             ttk.Label(
                 self.body,
-                text="Simulation is off. Click \"Enable simulation\" to work without hardware.",
+                text="Simulation is off.",
                 foreground=DARK["muted"],
             ).pack(anchor="w", pady=10)
             return
@@ -76,6 +95,8 @@ class SimulatorWindow(tk.Toplevel):
 
     def _build_coyote(self) -> None:
         coyote = self.engine.coyote
+        if self._closed or coyote is None:
+            return
         frame = ttk.LabelFrame(self.body, text="Coyote (virtual)", padding=8)
         frame.pack(fill="x", pady=(0, 8))
 
@@ -280,32 +301,59 @@ class SimulatorWindow(tk.Toplevel):
         self._draw_gizmo(key)
 
     def _draw_gizmo(self, key: str) -> None:
+        if self._closed:
+            return
         block = self._paw_blocks.get(key)
         device = self.engine.get_pawprint(key)
         if block is None or device is None:
             return
         canvas = block["gizmo"]
-        canvas.delete("all")
-        size = 110
-        center = size / 2
-        canvas.create_line(center, 0, center, size, fill=DARK["border"])
-        canvas.create_line(0, center, size, center, fill=DARK["border"])
-        x = (device.angle_x / 127 + 1) / 2 * size
-        y = (device.angle_y / 127 + 1) / 2 * size
-        canvas.create_oval(x - 4, y - 4, x + 4, y + 4, outline=DARK["fg"], width=1)
+        try:
+            canvas.delete("all")
+            size = 110
+            center = size / 2
+            canvas.create_line(center, 0, center, size, fill=DARK["border"])
+            canvas.create_line(0, center, size, center, fill=DARK["border"])
+            x = (device.angle_x / 127 + 1) / 2 * size
+            y = (device.angle_y / 127 + 1) / 2 * size
+            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, outline=DARK["fg"], width=1)
+        except tk.TclError:
+            # The canvas is already gone (window destroyed mid-update).
+            return
 
     # ------------------------------------------------------------------ опрос
     def _schedule_poll(self) -> None:
-        self._poll_job = self.after(50, self._poll)
+        if self._closed:
+            return
+        self._poll_job = self.after(self.POLL_MS, self._poll)
 
     def _poll(self) -> None:
-        if not self.winfo_exists():
+        """Refresh the controls; close the window if the simulator stopped."""
+        self._poll_job = None
+        if self._closed or not self.winfo_exists():
             return
+        if not self.engine.simulator_active or self.engine.coyote is None:
+            # Stopped elsewhere (engine.stop, disable_simulator, devices gone):
+            # do not keep showing stale controls. close() runs the same path as
+            # the title-bar close and the toggle button.
+            self.close()
+            return
+        try:
+            self._refresh()
+        except tk.TclError:
+            self.close()
+            return
+        self._schedule_poll()
+
+    def _refresh(self) -> None:
+        """Copy device state into the widgets; every device may be gone."""
         coyote = self.engine.coyote
-        blocks = self._paw_blocks.get("_coyote") if isinstance(self._paw_blocks.get("_coyote"), dict) else None
-        if self.engine.simulator_active and coyote is not None and blocks:
+        blocks = self._paw_blocks.get("_coyote")
+        if coyote is not None and isinstance(blocks, dict):
             streaming = "streaming" if coyote.streaming else "silent"
-            self.coyote_info.set(f"battery {coyote.battery}% · {streaming} · frames {coyote.pulse_seq}")
+            self.coyote_info.set(
+                f"battery {coyote.battery}% · {streaming} · frames {coyote.pulse_seq}"
+            )
             for channel in ("A", "B"):
                 block = blocks.get(channel)
                 if block is None:
@@ -322,7 +370,7 @@ class SimulatorWindow(tk.Toplevel):
             if coyote.pulse_seq != self._scope_seq:
                 self._scope_seq = coyote.pulse_seq
 
-        for key, block in self._paw_blocks.items():
+        for key, block in list(self._paw_blocks.items()):
             if key == "_coyote":
                 continue
             device = self.engine.get_pawprint(key)
@@ -340,13 +388,58 @@ class SimulatorWindow(tk.Toplevel):
             block["accel"]["label"].configure(text=str(device.acceleration))
             block["angle_z"]["label"].configure(text=str(device.angle_z))
 
-        self._schedule_poll()
+    # ------------------------------------------------------------------ жизнь
+    def close(self) -> None:
+        """Close the window, stopping the simulator and the module session.
+
+        This is the path of the title bar, the toggle button and an externally
+        stopped simulator noticed by ``_poll``. It is idempotent and never
+        raises, so destroy callbacks cannot loop back into it.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        self._cancel_poll()
+        self._stop_session()
+        try:
+            super().destroy()
+        except tk.TclError:
+            pass
+
+    @property
+    def closed(self) -> bool:
+        """True once the window decided to stop and destroy itself."""
+        return self._closed
+
+    def _stop_session(self) -> None:
+        """Stop the user module first (devices still exist for its shutdown)."""
+        stop = getattr(self.engine, "stop_user_module", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:  # noqa: BLE001 - closing must never raise
+                pass
+        try:
+            self.engine.disable_simulator()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _cancel_poll(self) -> None:
+        job, self._poll_job = self._poll_job, None
+        if job is None:
+            return
+        try:
+            self.after_cancel(job)
+        except tk.TclError:
+            pass
 
     def destroy(self) -> None:
-        if self._poll_job is not None:
-            try:
-                self.after_cancel(self._poll_job)
-            except tk.TclError:
-                pass
-            self._poll_job = None
-        super().destroy()
+        """Tk destroy: a direct destroy also ends the live simulation."""
+        if not self._closed:
+            self.close()
+            return
+        self._cancel_poll()
+        try:
+            super().destroy()
+        except tk.TclError:
+            pass

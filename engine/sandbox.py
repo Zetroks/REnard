@@ -2,7 +2,8 @@
 
 Слои защиты:
   1. Белый список импортов: math/random/json/numpy/... плюс прокси `engine`
-     (только Module, Frame, Waveform, WaveFrame, FrameQueue, LedColor).
+     (только Module, Frame, Waveform, WaveFrame, FrameQueue, LedColor и
+     математические помощники из engine.mathx).
   2. Урезанные builtins: нет open, eval, exec, compile, getattr, setattr, vars,
      globals, locals, dir, type, input.
   3. Проверка AST: запрещены dunder-атрибуты, `.format`, опасные имена.
@@ -51,7 +52,22 @@ ALLOWED_IMPORTS = {
     "numpy",
 }
 
-ENGINE_EXPORTS = ("Module", "Frame", "Waveform", "WaveFrame", "FrameQueue", "LedColor")
+ENGINE_EXPORTS = (
+    "Module",
+    "Frame",
+    "Waveform",
+    "WaveFrame",
+    "FrameQueue",
+    "LedColor",
+    "Vec2",
+    "Vec3",
+    "clamp",
+    "lerp",
+    "lerp_clamped",
+    "inverse_lerp",
+    "map_range",
+    "smoothstep",
+)
 
 FORBIDDEN_ATTRS = {
     "__class__",
@@ -216,6 +232,16 @@ sys.addaudithook(_audit)
 def _engine_proxy() -> types.ModuleType:
     from . import LedColor, Module, Waveform, WaveFrame
     from .frame import Frame
+    from .mathx import (
+        Vec2,
+        Vec3,
+        clamp,
+        inverse_lerp,
+        lerp,
+        lerp_clamped,
+        map_range,
+        smoothstep,
+    )
     from .waveform import FrameQueue
 
     proxy = types.ModuleType("engine")
@@ -225,6 +251,14 @@ def _engine_proxy() -> types.ModuleType:
     proxy.WaveFrame = WaveFrame
     proxy.FrameQueue = FrameQueue
     proxy.LedColor = LedColor
+    proxy.Vec2 = Vec2
+    proxy.Vec3 = Vec3
+    proxy.clamp = clamp
+    proxy.lerp = lerp
+    proxy.lerp_clamped = lerp_clamped
+    proxy.inverse_lerp = inverse_lerp
+    proxy.map_range = map_range
+    proxy.smoothstep = smoothstep
     return proxy
 
 

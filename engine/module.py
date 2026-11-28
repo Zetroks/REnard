@@ -361,17 +361,40 @@ class ModuleApp:
         with sandbox.trusted():
             from ui.module_ui import ModuleWindow
 
-            window = ModuleWindow(self._engine, title=title, size=size)
+            window = ModuleWindow(
+                self._engine,
+                title=title,
+                size=size,
+                on_stop_session=self._stop_session,
+            )
         self.windows.append(window)
         return window
 
     def close_windows(self) -> None:
+        """Close every module window without stopping the session again.
+
+        ``ModuleHost.stop`` calls this while the session is already being torn
+        down, so each window is marked first: its close callback then must not
+        ask the engine to stop the session (that would recurse).
+        """
         for window in list(self.windows):
+            try:
+                window._closing_from_session = True
+            except Exception:  # noqa: BLE001 - a stand-in window may be read-only
+                pass
             try:
                 window.close()
             except Exception:  # noqa: BLE001
                 pass
         self.windows.clear()
+
+    def _stop_session(self) -> None:
+        """Ask the engine to stop this user module session (window close path)."""
+        stop = getattr(self._engine, "stop_user_module", None)
+        if stop is None:
+            stop = getattr(self._engine, "_stop_module", None)
+        if stop is not None:
+            stop()
 
 
 ROOT = project_root()

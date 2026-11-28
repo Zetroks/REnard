@@ -15,6 +15,7 @@ Reference material for REnard's devices, module API and waveform format. Start w
 | Document | What it covers |
 |---|---|
 | [Module API](module_api.md) | the `Module` class, the `app` object, devices, wave layers, live frames, timers, the module window and its widgets |
+| [Module UI](ui.md) | the widget and layout catalogue for module windows, plus what is not implemented yet |
 | [Scripting layer](scripting.md) | design notes for the module session: thread model, wave layers, waveform JSON, latency, editor |
 
 ## Waveforms

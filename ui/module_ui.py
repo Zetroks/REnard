@@ -2250,9 +2250,21 @@ class FileTree(ModuleScroll):
 
 
 class ModuleWindow(tk.Toplevel, ModuleFactories):
-    """Окно модуля: набор виджетов и раскладка."""
+    """Окно модуля: набор виджетов и раскладка.
 
-    def __init__(self, engine, title: str = "Module", size: tuple[int, int] = (360, 360)) -> None:
+    Closing the window (title bar or ``close()``) stops the module session
+    through ``on_stop_session``. A close driven by the session itself (the
+    engine or ``ModuleHost``) is marked with ``_closing_from_session`` first,
+    so it never asks the engine to stop the session a second time.
+    """
+
+    def __init__(
+        self,
+        engine,
+        title: str = "Module",
+        size: tuple[int, int] = (360, 360),
+        on_stop_session: Optional[Callable[[], None]] = None,
+    ) -> None:
         super().__init__()
         self.engine = engine
         self.title(title)
@@ -2287,6 +2299,9 @@ class ModuleWindow(tk.Toplevel, ModuleFactories):
         self._free_mode = False
         self._closed = False
         self._close_callbacks: list[Callable[[], None]] = []
+        self._on_stop_session = on_stop_session
+        self._stop_requested = False
+        self._closing_from_session = False
         self.protocol("WM_DELETE_WINDOW", self.close)
 
     # --------------------------------------------------------------- группы
@@ -2385,9 +2400,26 @@ class ModuleWindow(tk.Toplevel, ModuleFactories):
         self._close_callbacks.append(callback)
 
     def close(self) -> None:
+        """Close the window; a user close also stops the module session.
+
+        ``ModuleApp.close_windows`` sets ``_closing_from_session`` before it
+        calls this method, because the session is already being stopped. In
+        that case the stop callback is skipped, which keeps the shutdown path
+        from recursing back into the engine.
+        """
         if self._closed:
             return
         self._closed = True
+        if (
+            self._on_stop_session is not None
+            and not self._closing_from_session
+            and not self._stop_requested
+        ):
+            self._stop_requested = True
+            try:
+                self._on_stop_session()
+            except Exception:  # noqa: BLE001 - closing must never raise
+                pass
         for callback in list(self._close_callbacks):
             try:
                 callback()

@@ -213,6 +213,60 @@ def main() -> int:
         check("окно зарегистрировано", len(app.windows) == 1, str(len(app.windows)))
         app.close_windows()
         check("close_windows закрыл всё", len(app.windows) == 0 and extra.closed)
+
+        print("10) Закрытие окна останавливает сессию модуля")
+        from engine import Engine  # noqa: E402
+
+        engine = Engine()
+        original_stop = engine.stop_user_module
+        stop_calls: list[bool] = []
+
+        def counting_stop() -> None:
+            stop_calls.append(True)
+            original_stop()
+
+        engine.stop_user_module = counting_stop
+        session_window = None
+        try:
+            engine.start()
+            engine.set_user_module(str(ROOT / "user_logic" / "ui_demo.py"))
+            host = engine._module_host
+            check("модуль загружен", host is not None and host.module is not None)
+            check("окно модуля создано", len(host.app.windows) == 1, str(len(host.app.windows)))
+            session_window = host.app.windows[0]
+            session_window.withdraw()
+
+            protocol = session_window.protocol("WM_DELETE_WINDOW")
+            check("WM_DELETE_WINDOW привязан", bool(protocol), str(protocol))
+            callback_errors: list = []
+            original_report = root.report_callback_exception
+            root.report_callback_exception = (
+                lambda exc, value, tb: callback_errors.append(value)
+            )
+            try:
+                root.tk.call(protocol)  # simulate the title-bar close
+            finally:
+                root.report_callback_exception = original_report
+            check("протокол закрытия без исключений", not callback_errors, repr(callback_errors))
+            check("окно закрыто", session_window.closed)
+            check("сессия остановлена", engine.module_name is None, str(engine.module_name))
+            check("stop_user_module вызван один раз", stop_calls == [True], str(stop_calls))
+
+            # An engine-driven close (host.stop -> close_windows) must not ask
+            # the engine to stop the session again.
+            engine.set_user_module(str(ROOT / "user_logic" / "ui_demo.py"))
+            host2 = engine._module_host
+            driven_window = host2.app.windows[0]
+            driven_window.withdraw()
+            engine.stop()
+            check("engine-driven close закрыл окно", driven_window.closed)
+            check("engine-driven close не повторил stop", stop_calls == [True], str(stop_calls))
+        finally:
+            engine.stop_user_module = original_stop
+            try:
+                engine.stop()
+            except Exception:  # noqa: BLE001
+                pass
     finally:
         try:
             window.destroy()
