@@ -1583,6 +1583,12 @@ class ModuleFactories:
             HullCalibrator(self.body, engine=self.engine, caption=caption, **kwargs)
         )
 
+    def group(self, caption: str = "", layout: str = "column") -> "ModuleGroup":
+        """Container with the same factories, one cell in the parent layout."""
+        return self._add(
+            ModuleGroup(self.body, caption=caption, engine=self.engine, layout=layout)
+        )
+
     def label(self, text: str) -> ttk.Label:
         return self._add(ttk.Label(self.body, text=text))
 
@@ -1597,6 +1603,17 @@ class ModuleFactories:
             bd=0,
         )
         return self._add(widget)
+
+    def progress(self, length: int = 400, maximum: float = 100) -> ttk.Progressbar:
+        """Determinate progress bar, e.g. for playback position."""
+        widget = ttk.Progressbar(
+            self.body, length=length, maximum=maximum, mode="determinate"
+        )
+        return self._add(widget)
+
+    def scroll(self, height: int = 280) -> "ModuleScroll":
+        """Scrollable column: canvas + inner frame + vertical scrollbar."""
+        return self._add(ModuleScroll(self.body, height=height, engine=self.engine))
 
 
 class Pill(ttk.Frame):
@@ -1716,6 +1733,75 @@ class ModuleGroup(tk.Frame, ModuleFactories):
         else:
             for widget in self._widgets:
                 widget.pack(fill="x", padx=2, pady=2)
+
+
+class ModuleScroll(ttk.Frame, ModuleFactories):
+    """One cell that scrolls vertically, with widget factories inside.
+
+    The viewport is a ``tk.Canvas``; a regular frame is embedded into it and all
+    widgets created through the usual factories (``button``, ``label``, ...) go
+    into that inner frame. A vertical scrollbar is attached and the mouse wheel
+    scrolls the board without giving up the wheel on the page.
+    """
+
+    WHEEL_UNITS = 3
+
+    def __init__(self, parent, height: int = 280, engine=None) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.canvas = tk.Canvas(
+            self,
+            height=height,
+            bg=DARK["panel"],
+            highlightthickness=1,
+            highlightbackground=DARK["border"],
+            bd=0,
+        )
+        self.scrollbar = ttk.Scrollbar(
+            self, orient="vertical", command=self.canvas.yview
+        )
+        self.canvas.configure(yscrollcommand=self.scrollbar.set, yscrollincrement=20)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y")
+
+        self.inner = tk.Frame(self.canvas, bg=DARK["bg"])
+        self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.body = self.inner
+        self._widgets: list = []
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        bind_wheel(self.canvas, self._on_wheel)
+
+    # ------------------------------------------------------------------ геометрия
+    def _on_inner_configure(self, _event=None) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event) -> None:
+        self.canvas.itemconfigure(self._window, width=max(1, event.width))
+
+    def _on_wheel(self, step: float) -> None:
+        self.canvas.yview_scroll(int(-step * self.WHEEL_UNITS), "units")
+
+    # -------------------------------------------------------------------- widgets
+    def _add(self, widget):
+        self._widgets.append(widget)
+        widget.pack(fill="x", padx=4, pady=1)
+        self._bind_wheel(widget)
+        return widget
+
+    def _bind_wheel(self, widget) -> None:
+        """Wheel anywhere on the board scrolls it, including nested widgets."""
+        bind_wheel(widget, self._on_wheel)
+        for child in widget.winfo_children():
+            self._bind_wheel(child)
+
+    def clear(self) -> None:
+        """Remove every widget from the scrolling board."""
+        for widget in self._widgets:
+            widget.destroy()
+        self._widgets.clear()
+        self.canvas.configure(scrollregion=(0, 0, 0, 0))
+        self.canvas.yview_moveto(0.0)
 
 
 class ModuleWindow(tk.Toplevel, ModuleFactories):

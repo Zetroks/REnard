@@ -19,6 +19,7 @@ window directly from `init`.
 | `pawprint(key)` / `pawprints()` / `coyote` | reach connected devices |
 | `log(message)` | write a line to the engine log |
 | `play_ambient(...)` / `play_temp(...)` | start the looping or the one-shot wave layer |
+| `play_hwl(...)` | play an HWL pulse file (40 pulses/s) as the ambient wave |
 | `is_ambient_playing(...)` / `is_temp_playing(...)` | query the wave layers |
 | `stop_pulses()` | remove both layers on both channels |
 | `append_waveform(...)` / `append_waveforms(...)` | push live 100 ms frames |
@@ -69,6 +70,11 @@ def play_temp(source=None, channel="A", intensity_delta=0)
 def is_ambient_playing(channel="A") -> bool  # is the channel's constant wave running
 def is_temp_playing(channel="A") -> bool     # is the one-shot wave running now
 def stop_pulses()                            # remove both waves on both channels
+def play_hwl(path, channel="A", loop=True, amp_scale=1.0) -> bool
+# load a YEAHBOI! HWL pulse file and play it as the channel's ambient wave;
+# relative paths resolve against the project root. Four 25 ms pulses make one
+# 100 ms B0 frame. Returns False when the file is missing/invalid or no Coyote
+# is connected. A complete example is user_logic/hwl_player.py.
 ```
 
 Channels are independent: A and B can run different waves at the same time.
@@ -181,6 +187,8 @@ switches the window to free mode.
 | `win.paw_hull_calibrator(caption, on_change)` | two-position 3D convex-hull calibration panel |
 | `win.label(text)` | text row |
 | `win.canvas(height=70)` | empty dark canvas for custom drawing |
+| `win.progress(length=400, maximum=100)` | determinate progress bar, `configure(value=...)` |
+| `win.scroll(height=280)` | scrollable column with the same factories inside |
 | `win.group(caption, layout="column")` | container with the same factories inside |
 | `win.layout(mode)` | rebuild the layout |
 | `win.free(widget, x, y, w, h)` | manual placement in fractions 0…1 |

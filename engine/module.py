@@ -12,7 +12,7 @@ import importlib.util
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import sandbox
+from . import hwl, sandbox
 from .paths import project_root
 from .waveform import Waveform
 
@@ -152,6 +152,64 @@ class ModuleApp:
         if coyote is not None:
             coyote.clear_waveform(channel)
 
+    # ---------------------------------------------------------------- HWL files
+    def hwl_files(self) -> list[Path]:
+        """HWL files of the bundled library (or of the project root as a fallback).
+
+        Scans ``HWL (v2 Yin)`` recursively; when that folder is missing the whole
+        project root is scanned. Module code has no filesystem access, so this is
+        the supported way to fill a file board.
+        """
+        with sandbox.trusted():
+            folder = ROOT / HWL_FOLDER
+            if not folder.is_dir():
+                folder = ROOT
+            return hwl.scan(folder)
+
+    def load_hwl(self, path):
+        """Load an HWL file for the module; ``None`` when it is missing or invalid.
+
+        A relative path is resolved against the project root (like `_as_waveform`).
+        """
+        with sandbox.trusted():
+            file = _project_path(path)
+            try:
+                return hwl.load(file)
+            except (OSError, ValueError) as error:
+                self.log(f"hwl: {error}")
+                return None
+
+    def hwl_frame(self, data, index: int, *, amp_scale: float = 1.0):
+        """One 100 ms frame of a loaded HWL: ``(freqs, ints)`` or ``None``.
+
+        Uses exactly the same mapping as ``engine.hwl.to_waveform``; the last
+        frame is padded with silence when the pulse count is not a multiple of 4.
+        """
+        if data is None or index < 0 or index >= data.frame_count:
+            return None
+        return hwl.frame_values(data, index, amp_scale=amp_scale)
+
+    def play_hwl(
+        self, path, channel: str = "A", loop: bool = True, amp_scale: float = 1.0
+    ) -> bool:
+        """Play an HWL file as the channel's ambient wave.
+
+        Returns ``False`` when the file is missing/invalid or no Coyote is
+        connected, so a module can react instead of silently doing nothing.
+        """
+        if self._engine.coyote is None:
+            return False
+        data = self.load_hwl(path)
+        if data is None:
+            return False
+        try:
+            waveform = hwl.to_waveform(data, amp_scale=amp_scale, loop=loop)
+        except ValueError as error:
+            self.log(f"play_hwl: {error}")
+            return False
+        self.play_ambient(waveform, channel, loop)
+        return True
+
     # -------------------------------------------------------------- таймеры
     def after(self, delay_ms: int, callback: Callable[[], None]) -> int:
         """Однократный вызов через задержку. Возвращает id таймера."""
@@ -224,6 +282,15 @@ class ModuleApp:
 
 
 ROOT = project_root()
+HWL_FOLDER = "HWL (v2 Yin)"
+
+
+def _project_path(path) -> Path:
+    """Resolve a module-supplied path against the project root."""
+    file = Path(path)
+    if not file.is_absolute():
+        file = ROOT / file
+    return file
 
 
 def _as_waveform(source) -> Optional[Waveform]:
