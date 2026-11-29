@@ -235,6 +235,12 @@ and that plan is there too.
   `50 <color> D0 01` + zeros. SDK 0.1.0 omits the mandatory `01` byte, hence the
   `_ProtocolPawPrints` subclass.
 
+## Contributing
+
+Agent/pair-programming checklist for this repo lives in
+[`.dsh/skills/renard-showcase/SKILL.md`](.dsh/skills/renard-showcase/SKILL.md):
+sandbox-safe imports, English UI, tests, docs, build artifacts and commit conventions.
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE). As in Howl, there is an additional stipulation: if you
