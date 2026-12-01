@@ -7,12 +7,22 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version for the release (e.g. v0.1.0). Leave empty to only build the artifact."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -40,6 +50,24 @@ jobs:
           python tools/smoke_log.py
           python tools/smoke_editor.py
           python tools/smoke_state.py
+          python tools/smoke_hwl.py
+          python tools/smoke_mathx.py
+          python tools/smoke_calibrator.py
+          python tools/smoke_hull.py
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="v0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building ${VERSION}"
 
       - name: Build exe (onedir, windowed, icon)
         run: |
@@ -48,25 +76,37 @@ jobs:
             --icon assets/icon.ico --add-data "assets;assets" `
             --distpath dist --workpath build main.py
 
-      - name: Assemble data folders
+      - name: Assemble package
+        shell: pwsh
         run: |
           Copy-Item -Recurse -Force waves       dist/estim/waves
           Copy-Item -Recurse -Force user_logic  dist/estim/user_logic
           Copy-Item -Recurse -Force docs        dist/estim/docs
           Copy-Item -Recurse -Force assets      dist/estim/assets
           Copy-Item -Force README.md, LICENSE, requirements.txt dist/estim/
-          Compress-Archive -Path dist/estim/* -DestinationPath dist/REnard-win64.zip -Force
+          $name = "REnard-${{ steps.version.outputs.version }}-win64.zip"
+          Compress-Archive -Path dist/estim/* -DestinationPath "dist/$name" -Force
+          echo "PACKAGE=$name" >> $env:GITHUB_ENV
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: REnard-win64
-          path: dist/REnard-win64.zip
+          name: REnard-${{ steps.version.outputs.version }}-win64
+          path: dist/REnard-*-win64.zip
           retention-days: 30
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/REnard-win64.zip
+          tag_name: ${{ steps.version.outputs.version }}
+          name: REnard ${{ steps.version.outputs.version }}
+          files: dist/REnard-*-win64.zip
+          draft: false
+          prerelease: ${{ !startsWith(steps.version.outputs.version, 'v1.') }}
           generate_release_notes: true
+          body: |
+            REnard ${{ steps.version.outputs.version }} — Windows x64 build.
+
+            Unzip, keep `estim.exe` next to the `_internal` folder, run `estim.exe`.
+            Put your own waveforms in `waves/` and modules in `user_logic/`.
