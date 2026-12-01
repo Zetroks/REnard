@@ -103,7 +103,7 @@ jobs:
           name: REnard ${{ steps.version.outputs.version }}
           files: dist/REnard-*-win64.zip
           draft: false
-          prerelease: ${{ !startsWith(steps.version.outputs.version, 'v1.') }}
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           generate_release_notes: true
           body: |
             REnard ${{ steps.version.outputs.version }} — Windows x64 build.
